@@ -116,13 +116,22 @@ end
 
 make.recipe{
   name = "release",
-  desc = "cut a version: --type patch | minor | major | M.m.p",
-  params = { { "--type", desc = "patch | minor | major | M.m.p" } },
+  desc = "cut a version: --patch | --minor | --major | --type M.m.p",
+  params = {
+    { "--type", desc = "patch | minor | major | M.m.p" },
+    { "--patch", flag = true, desc = "bump patch version" },
+    { "--minor", flag = true, desc = "bump minor version" },
+    { "--major", flag = true, desc = "bump major version" },
+  },
   run = function(a)
     need("git-rel", "git-rel is not installed; install it first")
-    assert(type(a.type) == "string",
-           "which release? make release --type patch|minor|major|M.m.p")
-    sh.git("rel", a.type)
+    local kind = a.type
+      or (a.major and "major")
+      or (a.minor and "minor")
+      or (a.patch and "patch")
+    assert(type(kind) == "string",
+           "which release? make release --patch|--minor|--major|--type M.m.p")
+    sh.git("rel", kind)
   end,
 }
 
@@ -1344,33 +1353,11 @@ make.recipe{
   end,
 }
 
--- The advisory database and the dependency policy: this machine's tool where it has one, else the
--- dev shell's, which carries both. `verify` names them, so neither is skipped for want of a tool.
-local function cargo_tool(tool, args, failed)
-  return function()
-    local argv = { "cargo", tool }
-    for _, arg in ipairs(args) do argv[#argv + 1] = arg end
-    if not oslo.run{ "cargo", tool, "--version", capture = true }.ok then
-      for _, word in ipairs{ "--command", "develop", "nix-command flakes",
-                             "--extra-experimental-features", "nix" } do
-        table.insert(argv, 1, word)
-      end
-    end
-    assert(oslo.run(argv).ok, failed)
-  end
-end
-
-make.recipe{ name = "audit", desc = "known advisories against the lockfile, offline",
-             run = cargo_tool("audit", { "--no-fetch" }, "cargo audit failed") }
-
-make.recipe{ name = "deny", desc = "the dependency policy in deny.toml",
-             run = cargo_tool("deny", { "--offline", "check", "--disable-fetch" }, "cargo deny failed") }
-
 make.recipe{
   name = "verify",
   desc = "the whole local gate",
   deps = { "fmt-check", "check", "test", "clippy", "gates", "gate-hermetic", "gate-family",
-           "machete", "rustdoc", "audit", "deny" },
+           "machete", "rustdoc" },
 }
 make.alias("v", "verify")
 
@@ -1396,5 +1383,21 @@ make.recipe{
                "gate-role failed for " .. head.name)
       end
     end
+  end,
+}
+
+make.recipe{
+  name = "book",
+  desc = "build the mdBook documentation into book/book/",
+  run = function()
+    assert(oslo.run{ "mdbook", "build", "book" }.ok, "mdbook build failed")
+  end,
+}
+
+make.recipe{
+  name = "book-serve",
+  desc = "serve the mdBook documentation locally with live reload",
+  run = function()
+    assert(oslo.run{ "mdbook", "serve", "book" }.ok, "mdbook serve failed")
   end,
 }

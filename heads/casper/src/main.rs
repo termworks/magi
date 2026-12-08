@@ -323,6 +323,15 @@ fn main() -> std::process::ExitCode {
         // Not a call and not a reply: frames both ways for as long as the tool holds its rows.
         "surface" => held(args.get(1).map(String::as_str).unwrap_or_default()),
         "help" | "--help" | "-h" => usage(),
+        "--version" | "-V" => {
+            use std::io::Write;
+            writeln!(
+                std::io::stdout().lock(),
+                "casper {}",
+                env!("CARGO_PKG_VERSION")
+            )
+            .is_ok()
+        }
         other => say(how, &Reply::refused(format!("no such call: {other}"))),
     };
     casper::noted!(

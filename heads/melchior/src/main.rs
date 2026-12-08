@@ -65,6 +65,10 @@ fn main() -> std::io::Result<()> {
             print!("{USAGE}");
             Ok(())
         }
+        Some("--version" | "-V") => {
+            println!("melchior {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         // A verb this program does not have is a machine's question, so it gets a machine's
         // answer: the reply shape, on stdout, at exit 0. Usage is for `--help`, where a person
         // asked; an argument parser's exit 2 cannot be told from the binary being absent.
