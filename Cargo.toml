@@ -37,7 +37,7 @@ candle-core = { path = "heads/balthasar/vendor/candle-core" }
 edition = "2024"
 license = "MIT"
 publish = false
-version = "0.8.6"
+version = "0.9.0"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
