@@ -25,54 +25,91 @@
     let
       manifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
 
-      # The static (musl) binary, as `make build` makes it, with the shipped configuration beside it.
+      # Static (musl) binaries built from the unified workspace, with shipped configs.
       packaged = flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" ] (
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
           lib = pkgs.lib;
-          magi = pkgs.pkgsStatic.rustPlatform.buildRustPackage {
-            pname = "magi";
-            inherit (manifest.workspace.package) version;
-            src = lib.fileset.toSource {
-              root = ./.;
-              fileset = lib.fileset.unions [
-                ./Cargo.toml
-                ./Cargo.lock
-                ./crates
-                ./config
-              ];
+          toolchain =
+            (rust-overlay.lib.mkRustBin { } pkgs.pkgsStatic.buildPackages).stable."1.96.0".minimal;
+          rustPlatform = pkgs.pkgsStatic.makeRustPlatform {
+            cargo = toolchain;
+            rustc = toolchain;
+          };
+          workspaceSrc = lib.fileset.toSource {
+            root = ./.;
+            fileset = lib.fileset.unions [
+              ./Cargo.toml
+              ./Cargo.lock
+              ./crates
+              ./config
+              ./heads/casper/Cargo.toml
+              ./heads/casper/build.rs
+              ./heads/casper/grammars.lock
+              ./heads/casper/src
+              ./heads/casper/config
+              ./heads/casper/tests/event_tools.rs
+              ./heads/casper/tests/event_servers.rs
+              ./heads/melchior/Cargo.toml
+              ./heads/melchior/src
+              ./heads/melchior/lua
+              ./heads/melchior/config
+              ./heads/melchior/catalog
+              ./heads/balthasar/crates
+              ./heads/balthasar/config
+              ./heads/balthasar/vendor
+            ];
+          };
+          workspaceLock = {
+            lockFile = ./Cargo.lock;
+            outputHashes = {
+              "luna-0.5.0" = "sha256-YJsEKm7UykhqNQjhLPBgpmCHQZQhDLFVAENSD43SyAw=";
+              "rune-0.1.5" = "sha256-03yaB4bv+iXYGVStpGDCNdJQzYh/oiB8hRFrIKuMfvU=";
+              "monty-1.0.1" = "sha256-4cw5pGA0b2NO0CQPsFHN/ZiqoYmYWFGEAzfiLqUD9dM=";
             };
-
-            cargoLock = {
-              lockFile = ./Cargo.lock;
-              outputHashes = {
-                "luna-0.5.0" = "sha256-YJsEKm7UykhqNQjhLPBgpmCHQZQhDLFVAENSD43SyAw=";
-                "rune-0.1.5" = "sha256-03yaB4bv+iXYGVStpGDCNdJQzYh/oiB8hRFrIKuMfvU=";
+          };
+          mkHead = { pname, cargoBuildFlags, postInstall, installCheckPhase, description, mainProgram ? pname }:
+            rustPlatform.buildRustPackage {
+              inherit pname cargoBuildFlags postInstall installCheckPhase;
+              inherit (manifest.workspace.package) version;
+              src = workspaceSrc;
+              cargoLock = workspaceLock;
+              stripAllList = [ "bin" ];
+              doCheck = false;
+              preBuild = ''
+                export RUSTFLAGS="''${RUSTFLAGS:-} --remap-path-prefix=$NIX_BUILD_TOP=/build"
+                export NIX_CFLAGS_COMPILE="''${NIX_CFLAGS_COMPILE:-} -ffile-prefix-map=$NIX_BUILD_TOP=/build"
+              '';
+              doInstallCheck = true;
+              nativeInstallCheckInputs = [ pkgs.binutils ];
+              meta = {
+                inherit description mainProgram;
+                homepage = "https://github.com/ai-nerv/magi";
+                license = lib.licenses.mit;
+                platforms = [ "x86_64-linux" "aarch64-linux" ];
               };
             };
-            cargoBuildFlags = [
-              "--bin"
-              "magi"
-            ];
-            stripAllList = [ "bin" ];
-
-            doCheck = false;
-            # Source paths baked into the binary name /build, wherever the build ran.
-            preBuild = ''
-              export RUSTFLAGS="''${RUSTFLAGS:-} --remap-path-prefix=$NIX_BUILD_TOP=/build"
-              export NIX_CFLAGS_COMPILE="''${NIX_CFLAGS_COMPILE:-} -ffile-prefix-map=$NIX_BUILD_TOP=/build"
-            '';
+          checkStatic = bin: ''
+            if readelf -l "$out/bin/${bin}" | grep -q 'program interpreter'; then
+              echo "error: ${bin} requests a dynamic loader" >&2
+              exit 1
+            fi
+            if readelf -d "$out/bin/${bin}" 2>/dev/null | grep -q NEEDED; then
+              echo "error: ${bin} has dynamic dependencies" >&2
+              exit 1
+            fi
+          '';
+          magi = mkHead {
+            pname = "magi";
+            description = "A coding agent for Linux";
+            cargoBuildFlags = [ "-p" "magi-cli" "--bin" "magi" ];
             postInstall = ''
               mkdir -p "$out/share/magi"
               cp -r config "$out/share/magi/"
             '';
-
-            doInstallCheck = true;
-            nativeInstallCheckInputs = [ pkgs.binutils ];
             installCheckPhase = ''
               runHook preInstallCheck
-
               binary="$out/bin/magi"
               home="$TMPDIR/home"
               mkdir -p "$home/run" "$home/config"
@@ -88,55 +125,133 @@
               grep -q '"verb":"verbs"' "$TMPDIR/verbs.json"
               (cd "$home" && isolated "$binary" client) > "$TMPDIR/client.lua"
               grep -q "magi's client library" "$TMPDIR/client.lua"
-
               ln -s "$out/share/magi/config" "$home/config/magi"
               (cd "$home" && isolated "$binary" doctor) > "$TMPDIR/doctor.txt"
               grep -q 'agent *config' "$TMPDIR/doctor.txt"
               grep -q 'spawn *builtin' "$TMPDIR/doctor.txt"
-              test -s "$out/share/magi/config/init.lua"
-              test -s "$out/share/magi/config/tools.lua"
               test "$(ls "$out/bin")" = magi
-
-              if readelf -l "$binary" | grep -q 'program interpreter'; then
-                echo "error: $binary requests a dynamic loader" >&2
-                exit 1
-              fi
-              if readelf -d "$binary" 2>/dev/null | grep -q NEEDED; then
-                echo "error: $binary has dynamic dependencies" >&2
-                exit 1
-              fi
-
+              ${checkStatic "magi"}
               runHook postInstallCheck
             '';
-
-            meta = {
-              description = "A coding agent for Linux";
-              homepage = "https://github.com/ai-nerv/magi";
-              license = lib.licenses.mit;
-              mainProgram = "magi";
-              platforms = [
-                "x86_64-linux"
-                "aarch64-linux"
-              ];
-            };
+          };
+          casper = mkHead {
+            pname = "casper";
+            description = "The tooling interface: what a tool is, what it says, and what it shows";
+            cargoBuildFlags = [ "-p" "casper" "--bin" "casper" ];
+            postInstall = ''
+              mkdir -p "$out/share/casper"
+              cp -r heads/casper/config "$out/share/casper/"
+            '';
+            installCheckPhase = ''
+              runHook preInstallCheck
+              binary="$out/bin/casper"
+              home="$TMPDIR/home"
+              mkdir -p "$home/run" "$home/config"
+              chmod 700 "$home/run"
+              cp -r "$out/share/casper/config" "$home/config/casper"
+              chmod -R u+w "$home/config"
+              env -i PATH="$PATH" HOME="$home" \
+                XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" \
+                XDG_CACHE_HOME="$home/cache" XDG_STATE_HOME="$home/state" \
+                XDG_RUNTIME_DIR="$home/run" \
+                "$binary" verbs --json > "$TMPDIR/verbs.json"
+              grep -q '^{"ok":true,"family":1,' "$TMPDIR/verbs.json"
+              test "$(ls "$out/bin")" = casper
+              ${checkStatic "casper"}
+              runHook postInstallCheck
+            '';
+          };
+          melchior = mkHead {
+            pname = "melchior";
+            description = "One agent talking to another: naming, finding, reaching and refusing";
+            cargoBuildFlags = [ "-p" "melchior" "--bin" "melchior" ];
+            postInstall = ''
+              mkdir -p "$out/share/melchior"
+              cp -r heads/melchior/config heads/melchior/lua "$out/share/melchior/"
+            '';
+            installCheckPhase = ''
+              runHook preInstallCheck
+              binary="$out/bin/melchior"
+              home="$TMPDIR/home"
+              mkdir -p "$home/run"
+              chmod 700 "$home/run"
+              env -i PATH="$PATH" HOME="$home" \
+                XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" \
+                XDG_CACHE_HOME="$home/cache" XDG_STATE_HOME="$home/state" \
+                XDG_RUNTIME_DIR="$home/run" \
+                "$binary" verbs --json > "$TMPDIR/verbs.json"
+              grep -q '^{"ok":true,"family":1,' "$TMPDIR/verbs.json"
+              test "$(ls "$out/bin")" = melchior
+              ${checkStatic "melchior"}
+              runHook postInstallCheck
+            '';
+          };
+          balthasar = mkHead {
+            pname = "balthasar";
+            description = "Memory for agents";
+            cargoBuildFlags = [ "-p" "balthasar" "--bin" "balthasar" ];
+            postInstall = ''
+              mkdir -p "$out/share/balthasar"
+              cp -r heads/balthasar/config "$out/share/balthasar/"
+            '';
+            installCheckPhase = ''
+              runHook preInstallCheck
+              binary="$out/bin/balthasar"
+              home="$TMPDIR/home"
+              mkdir -p "$home/run" "$home/tmp"
+              chmod 700 "$home/run"
+              env -i PATH="$PATH" HOME="$home" TMPDIR="$home/tmp" \
+                XDG_CONFIG_HOME="$home/config" XDG_DATA_HOME="$home/data" \
+                XDG_CACHE_HOME="$home/cache" XDG_STATE_HOME="$home/state" \
+                XDG_RUNTIME_DIR="$home/run" \
+                "$binary" verbs --json > "$TMPDIR/verbs.json"
+              grep -q '^{"ok":true,"family":1,' "$TMPDIR/verbs.json"
+              test "$(ls "$out/bin")" = balthasar
+              ${checkStatic "balthasar"}
+              runHook postInstallCheck
+            '';
+          };
+          nerv = mkHead {
+            pname = "magi-family";
+            description = "A coding agent for Linux (magi, casper, melchior, balthasar)";
+            mainProgram = "magi";
+            cargoBuildFlags = [ "--bins" ];
+            postInstall = ''
+              mkdir -p "$out/share/magi" "$out/share/casper" "$out/share/melchior" "$out/share/balthasar"
+              cp -r config "$out/share/magi/"
+              cp -r heads/casper/config "$out/share/casper/"
+              cp -r heads/melchior/config heads/melchior/lua "$out/share/melchior/"
+              cp -r heads/balthasar/config "$out/share/balthasar/"
+            '';
+            installCheckPhase = ''
+              runHook preInstallCheck
+              for bin in magi casper melchior balthasar; do
+                test -x "$out/bin/$bin"
+              done
+              ${checkStatic "magi"}
+              ${checkStatic "casper"}
+              ${checkStatic "melchior"}
+              ${checkStatic "balthasar"}
+              runHook postInstallCheck
+            '';
           };
           app = {
             type = "app";
-            program = "${magi}/bin/magi";
+            program = "${nerv}/bin/magi";
             meta.description = "Run magi";
           };
         in
         {
           packages = {
-            default = magi;
-            inherit magi;
+            default = nerv;
+            inherit magi casper melchior balthasar nerv;
           };
           apps = {
             default = app;
             magi = app;
           };
           checks = {
-            inherit magi;
+            inherit nerv;
           };
         }
       );

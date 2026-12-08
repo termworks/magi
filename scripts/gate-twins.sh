@@ -19,7 +19,13 @@ set -eu
 # else to live: no per-repo gate can see a sibling, and `gate-independent.sh` forbids the
 # dependency that would make one unnecessary.
 root=$(dirname "$0")/..
-melchior="${MELCHIOR_CHECKOUT:-$root/../melchior}"
+if [ -n "${MELCHIOR_CHECKOUT:-}" ]; then
+  melchior="$MELCHIOR_CHECKOUT"
+elif [ -d "$root/heads/melchior" ]; then
+  melchior="$root/heads/melchior"
+else
+  melchior="$root/../melchior"
+fi
 mine="$root/crates/magi-proto/src/ask.rs"
 theirs="$melchior/src/mind/wire.rs"
 

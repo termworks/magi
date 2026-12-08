@@ -41,6 +41,17 @@ pub fn scrub(buffer: &mut ratatui::buffer::Buffer) {
     }
 }
 
+/// Replaces control characters in rendered lines with visible stand-ins before layout into cells.
+pub fn scrub_lines(lines: &mut [ratatui::text::Line<'_>]) {
+    for line in lines {
+        for span in &mut line.spans {
+            if span.content.chars().any(|c| stand_in(c).is_some()) {
+                span.content = Cow::Owned(visible(&span.content).into_owned());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

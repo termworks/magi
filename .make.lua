@@ -67,13 +67,13 @@ end
 
 -- What was built, how big it is, and whether it needs anything on the target machine. Silent when
 -- the artifact is not there, so a recipe that builds nothing does not pretend it did.
-local function report(path)
+local function report(path, label)
   local stat = oslo.fs.stat(path)
   if not stat then return end
   local megabytes = ("%.2f MB"):format(stat.size / 1048576)
 
   print("")
-  print(oslo.ui.title(("%s %s   %s"):format(NAME, VERSION, megabytes)))
+  print(oslo.ui.title(("%s %s   %s"):format(label or NAME, VERSION, megabytes)))
   line("binary", path)
   -- Bytes beside megabytes: `1.45 MB` cannot be subtracted from last week's `1.42 MB` to get one.
   line("size", megabytes .. dim("   " .. grouped(stat.size) .. " bytes"))
@@ -137,9 +137,13 @@ make.recipe{
 
 ---------------------------------------------------------------------------- rust
 
--- The workspace ships one binary, `magi`, and every crate is a library behind it. Recipes name
--- the binary rather than the library: `--lib` builds artifacts nobody runs.
 local BIN = "magi"
+local BINS = { "magi", "casper", "melchior", "balthasar" }
+local HEADS = {
+  { name = "casper",    dir = "heads/casper",    config = "heads/casper/config",    role = "tools" },
+  { name = "melchior",  dir = "heads/melchior",  config = "heads/melchior/config",  role = "model" },
+  { name = "balthasar", dir = "heads/balthasar", config = "heads/balthasar/config", role = "memory" },
+}
 local RECORDING = os.getenv("RECORDING") or "crates/magi-cli/tests/fixtures/hello.jsonl"
 
 -- Where a demo host listens. Under `$XDG_RUNTIME_DIR` because a Unix socket path must stay
@@ -149,8 +153,8 @@ local function demo_socket()
   return dir .. "/magi-demo.sock"
 end
 
-local function target_path(release)
-  return ("target/%s/%s"):format(release and "release" or "debug", BIN)
+local function target_path(release, name)
+  return ("target/%s/%s"):format(release and "release" or "debug", name or BIN)
 end
 
 -- The one target that produces something worth shipping. musl rather than glibc because a
@@ -158,8 +162,8 @@ end
 -- `report` reads the ELF rather than trusting the flag.
 local MUSL_TARGET = "x86_64-unknown-linux-musl"
 
-local function dist_path()
-  return ("target/%s/release/%s"):format(MUSL_TARGET, BIN)
+local function dist_path(name)
+  return ("target/%s/release/%s"):format(MUSL_TARGET, name or BIN)
 end
 
 -- Whether this toolchain can actually build for musl.
@@ -180,9 +184,14 @@ end
 -- Where `build` leaves its artifact. Every recipe that needs a binary asks for this one, so
 -- `make build` followed by `make run` is a cache hit rather than a second full compile against
 -- a different profile.
-local function binary_path()
-  if has_musl_std() then return dist_path() end
-  return ("target/release/%s"):format(BIN)
+local function binary_path(name)
+  if has_musl_std() then return dist_path(name) end
+  return ("target/release/%s"):format(name or BIN)
+end
+
+local function binary_dir()
+  if has_musl_std() then return ("target/%s/release"):format(MUSL_TARGET) end
+  return "target/release"
 end
 
 -- Say when what is on PATH is older than what was just built.
@@ -238,10 +247,10 @@ end
 
 make.recipe{
   name = "build",
-  desc = "the binary: release, static where the toolchain allows it",
+  desc = "all four binaries: release, static where the toolchain allows it",
   run = function()
     build_binary(true)
-    report(binary_path())
+    for _, name in ipairs(BINS) do report(binary_path(name), name) end
     warn_if_install_is_behind()
   end,
 }
@@ -249,10 +258,10 @@ make.alias("b", "build")
 
 make.recipe{
   name = "debug",
-  desc = "an unoptimized build, for iterating",
+  desc = "an unoptimized build of all four binaries, for iterating",
   run = function()
     sh.cargo("build")
-    report(target_path(false))
+    for _, name in ipairs(BINS) do report(target_path(false, name), name) end
   end,
 }
 
@@ -291,14 +300,16 @@ make.alias("r", "run")
 -- promises the product and delivers a fixture is worse than no recipe at all.
 make.recipe{
   name = "run",
-  desc = "magi, for real, in the current directory",
+  desc = "magi, with its freshly built casper, melchior and balthasar siblings",
   params = {
     { "--prompt", desc = "submit this on start, as `magi \"...\"` does" },
   },
   run = function(a)
     build_binary(false)
     local prompt = a.prompt and (" " .. shq(a.prompt)) or ""
-    sh.sh("-c", shq(binary_path()) .. prompt)
+    local dir = oslo.sys.pwd() .. "/" .. binary_dir()
+    local path = dir .. ":" .. (os.getenv("PATH") or "")
+    sh.sh("-c", ("PATH=%s %s%s"):format(shq(path), shq(binary_path()), prompt))
   end,
 }
 
@@ -332,22 +343,19 @@ make.recipe{
 
 make.recipe{
   name = "install",
-  desc = ("install the static binary to %s/bin, and config/ where it reads it"):format(PREFIX),
-  -- Built here rather than through `deps`, so the flag is set before anything can warn. A
-  -- dependency runs first, and what it printed was "run `make install`" to somebody already
-  -- running it -- which reads as a failure at the top of a run that then succeeds.
+  desc = ("install all four static binaries to %s/bin, and their configs"):format(PREFIX),
   run = function()
     installing = true
     build_binary(true)
-    report(binary_path())
     local bin = PREFIX .. "/bin"
     assert(oslo.run{ "mkdir", "-p", bin }.ok, "could not create " .. bin)
-    assert(oslo.run{ "install", "-m", "755", binary_path(), bin .. "/" .. BIN }.ok,
-           "could not install to " .. bin)
-    print(("installed %s"):format(bin .. "/" .. BIN))
-    -- Last, and part of the install rather than a step to remember: a binary newer than
-    -- the config it reads is how a setting that shipped together with it silently does
-    -- nothing. Run alone, `configs` still installs only the config.
+    for _, name in ipairs(BINS) do
+      local built = binary_path(name)
+      report(built, name)
+      assert(oslo.run{ "install", "-m", "755", built, bin .. "/" .. name }.ok,
+             "could not install " .. name .. " to " .. bin)
+      print(("installed %s"):format(bin .. "/" .. name))
+    end
     make.run("configs")
   end,
 }
@@ -441,24 +449,40 @@ make.recipe{
       end
     end
 
-    for _, path in ipairs(oslo.fs.glob(source .. "/*")) do
-      local name = oslo.path.name(path)
-      if oslo.fs.stat(path .. "/") then
-        install_tree(path, dest .. "/" .. name)
-      else
-        install_file(path, dest, name)
+    local function sync_config(source, dest)
+      sh.mkdir("-p", dest)
+      synced, kept, back = 0, {}, {}
+      for _, path in ipairs(oslo.fs.glob(source .. "/*")) do
+        local name = oslo.path.name(path)
+        if oslo.fs.stat(path .. "/") then
+          install_tree(path, dest .. "/" .. name)
+        else
+          install_file(path, dest, name)
+        end
+      end
+      print(oslo.ui.style("✓ ", { fg = "green" }) ..
+            ("%d file%s -> %s"):format(synced, synced == 1 and "" or "s", dest))
+      for _, path in ipairs(back) do
+        print(dim(("   <- %s was newer where it is installed, and came back"):format(path)))
+      end
+      if #kept > 0 then
+        print(oslo.ui.style("!  ", { fg = "yellow" }) ..
+              ("%d file%s left alone because you asked with --keep:")
+                :format(#kept, #kept == 1 and "" or "s"))
+        for _, path in ipairs(kept) do print(dim("   " .. path)) end
       end
     end
-    print(oslo.ui.style("✓ ", { fg = "green" }) ..
-          ("%d file%s -> %s"):format(synced, synced == 1 and "" or "s", dest))
-    for _, path in ipairs(back) do
-      print(dim(("   <- %s was newer where it is installed, and came back"):format(path)))
-    end
-    if #kept > 0 then
-      print(oslo.ui.style("!  ", { fg = "yellow" }) ..
-            ("%d file%s left alone because you asked with --keep:")
-              :format(#kept, #kept == 1 and "" or "s"))
-      for _, path in ipairs(kept) do print(dim("   " .. path)) end
+
+    sync_config(source, dest)
+
+    if not a.dest then
+      local cfg_root = dest:gsub("/" .. NAME .. "$", "")
+      for _, head in ipairs(HEADS) do
+        local head_src = root .. "/" .. head.config
+        if oslo.fs.stat(head_src .. "/") then
+          sync_config(head_src, cfg_root .. "/" .. head.name)
+        end
+      end
     end
 
     -- Installed, then read back. magi loads its own configuration, so a file that will not run
@@ -1242,21 +1266,30 @@ make.recipe{
   -- The two that are skipped are skipped by name because each has a recipe of its own: one needs
   -- a built binary, the other re-runs the entire suite.
   run = function()
-    local elsewhere = { ["gate-family"] = true, ["gate-hermetic"] = true, ["gate-role"] = true }
+    local elsewhere = { ["gate-family"] = true, ["gate-hermetic"] = true, ["gate-role"] = true, ["gate-no-llm"] = true }
     local failed = {}
+    local function run_gate(label, argv)
+      local result = oslo.run(argv)
+      local mark = result.ok and oslo.ui.style("✓", { fg = "green" })
+                             or oslo.ui.style("✗", { fg = "red" })
+      print(("%s  %s"):format(mark, label))
+      if not result.ok then
+        failed[#failed + 1] = label
+        print(dim("   " .. ((result.out or "") .. (result.err or "")):gsub("\n", "\n   ")))
+      end
+    end
     for _, path in ipairs(oslo.fs.glob("scripts/gate-*.sh")) do
       local name = oslo.path.name(path):gsub("%.sh$", "")
       if not elsewhere[name] then
-        -- Executed, not handed to `sh`. The shebang is the portability contract: these run on a
-        -- runner whose /bin/sh is dash, and `sh script` would silently use whatever shell is
-        -- lying around here instead of the one the script says it needs.
-        local result = oslo.run{ path, capture = true }
-        local mark = result.ok and oslo.ui.style("✓", { fg = "green" })
-                               or oslo.ui.style("✗", { fg = "red" })
-        print(("%s  %s"):format(mark, name))
-        if not result.ok then
-          failed[#failed + 1] = name
-          print(dim("   " .. ((result.out or "") .. (result.err or "")):gsub("\n", "\n   ")))
+        run_gate(name, { path, capture = true })
+      end
+    end
+    for _, head in ipairs(HEADS) do
+      for _, path in ipairs(oslo.fs.glob(head.dir .. "/scripts/gate-*.sh")) do
+        local name = oslo.path.name(path):gsub("%.sh$", "")
+        if not elsewhere[name] then
+          run_gate(head.name .. "/" .. name,
+            { "sh", "-c", ("cd %s && ./scripts/%s.sh"):format(shq(head.dir), name), capture = true })
         end
       end
     end
@@ -1349,12 +1382,19 @@ make.alias("v", "verify")
 -- dispatched, and everything dispatched is advertised.
 make.recipe{
   name = "gate-family",
-  desc = "the binary answers the family contract",
+  desc = "all four binaries answer the family and role contracts",
   deps = { "build" },
   run = function()
-    local where = "target/x86_64-unknown-linux-musl/release/magi"
-    if not oslo.fs.exists(where) then where = "target/release/magi" end
-    local ran = oslo.run{ "scripts/gate-family.sh", where }
-    assert(ran.ok, "gate-family failed")
+    for _, name in ipairs(BINS) do
+      local where = binary_path(name)
+      assert(oslo.run{ "scripts/gate-family.sh", where }.ok, "gate-family failed for " .. name)
+    end
+    for _, head in ipairs(HEADS) do
+      if head.role then
+        local where = binary_path(head.name)
+        assert(oslo.run{ "scripts/gate-role.sh", head.role, where }.ok,
+               "gate-role failed for " .. head.name)
+      end
+    end
   end,
 }
