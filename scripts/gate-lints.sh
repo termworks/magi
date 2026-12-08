@@ -19,7 +19,7 @@
 #
 # POSIX for the same reason the others are: /bin/sh on the runner is dash.
 set -eu
-ROOT="${GATE_ROOT:-crates}"
+ROOT="${GATE_ROOT:-crates heads/melchior/src}"
 MANIFEST="${GATE_MANIFEST:-Cargo.toml}"
 
 fail=0

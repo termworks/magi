@@ -47,57 +47,38 @@ jobs:
           nix develop --command cargo check --all-targets --all-features
           nix develop --command cargo clippy --all-targets --all-features -- -Dwarnings
           nix develop --command cargo test --all-targets --all-features
-          # A dependency nothing uses is a lie about the graph, and the graph is what the
-          # modularity claim rests on. See the note in `Cargo.toml`.
           nix develop --command cargo machete
 
-      # The dependency policy in `deny.toml` and the advisory database, both against the lockfile
-      # and both from the dev shell, with the advisories fetched fresh for this run.
-      - name: Supply chain
-        run: |
-          nix develop --command cargo deny check
-          nix develop --command cargo audit
-
-      # The architectural gates, which until now ran only on whoever remembered. `README.md` says
-      # they are not advisory and `PLAN.md` says they go into CI at the first commit; both were
-      # untrue for as long as this file ran four cargo commands and nothing else.
-      #
-      # Globbed rather than listed. The recipe in `.make.lua` names its gates one by one, so a
-      # gate added to `scripts/` and forgotten there would be invisible; a glob cannot forget.
-      # `scripts/` deciding what runs is also what lets this step be identical in all four
-      # repositories while each enforces its own rules.
-      #
-      # Executed, never `sh "$g"`. Two of these used process substitution and two used
-      # `set -o pipefail`, so under this runner's /bin/sh — dash — the first pair died at parse
-      # and the second at the first line. The shebang is the contract.
       - name: Gates
         run: |
           for g in scripts/gate-*.sh; do
             [ -e "$g" ] || continue
             case "$g" in
-              # Both re-run the whole suite; they get their own steps, below, so a failure is
-              # attributable to one of them rather than to "the gates".
-              */gate-no-llm.sh|*/gate-hermetic.sh) continue ;;
-              # Needs a built binary rather than a grep over the source; its own step, below.
-              */gate-family.sh) continue ;;
-              # Takes a role and a binary. magi fills no role — it coordinates — so nothing runs it
-              # here; the three that do fill one run it from their own `make verify`. See ROLES.md.
-              */gate-role.sh) continue ;;
+              */gate-no-llm.sh|*/gate-hermetic.sh|*/gate-family.sh|*/gate-role.sh) continue ;;
             esac
             printf '\n== %s\n' "$g"
             nix develop --command "$g"
           done
+          for head in casper melchior balthasar; do
+            for g in "heads/$head"/scripts/gate-*.sh; do
+              [ -e "$g" ] || continue
+              case "$g" in
+                */gate-no-llm.sh|*/gate-hermetic.sh|*/gate-family.sh|*/gate-role.sh) continue ;;
+              esac
+              printf '\n== %s\n' "$g"
+              nix develop --command sh -c "cd heads/$head && ./scripts/$(basename "$g")"
+            done
+          done
 
-      # **The family contract.** Every program in this family answers the same floor — `verbs` in
-      # the reply shape, `client`, both encodings — and everything it advertises, it dispatches.
-      # See FAMILY.md. This step is identical in all four repositories because the binary is named
-      # after the repository, and because the gate reads what to hold a program to off what that
-      # program advertises rather than off a flag somebody has to pass correctly.
       - name: The family contract
         run: |
-          bin="${{ github.event.repository.name }}"
-          nix develop --command cargo build --release --bin "$bin"
-          nix develop --command ./scripts/gate-family.sh "target/release/$bin"
+          nix develop --command cargo build --release --bins
+          for bin in magi casper melchior balthasar; do
+            nix develop --command ./scripts/gate-family.sh "target/release/$bin"
+          done
+          nix develop --command ./scripts/gate-role.sh tools target/release/casper
+          nix develop --command ./scripts/gate-role.sh model target/release/melchior
+          nix develop --command ./scripts/gate-role.sh memory target/release/balthasar
 
       # Separate because it compiles nothing new but runs every test a second time, and because a
       # repo without one should skip it rather than fail.

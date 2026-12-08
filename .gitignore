@@ -13,6 +13,10 @@
 /.zig-cache
 /zig-out
 /target
+/heads/*/target
+/book/book
+/heads/balthasar/.store
+/heads/balthasar/*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]/
 /.venv
 /.pixi
 /.micromamba

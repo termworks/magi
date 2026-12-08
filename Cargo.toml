@@ -12,14 +12,32 @@ members = [
   "crates/magi-testkit",
   "crates/magi-tools",
   "crates/magi-gateway",
+  "heads/casper",
+  "heads/melchior",
+  "heads/balthasar/crates/balthasar-model",
+  "heads/balthasar/crates/balthasar-store",
+  "heads/balthasar/crates/balthasar-lua",
+  "heads/balthasar/crates/balthasar-distil",
+  "heads/balthasar/crates/balthasar-recall",
+  "heads/balthasar/crates/balthasar-embed",
+  "heads/balthasar/crates/balthasar-ipc",
+  "heads/balthasar/crates/balthasar-host",
+  "heads/balthasar/crates/balthasar-buffer",
+  "heads/balthasar/crates/balthasar-testkit",
+  "heads/balthasar/crates/balthasar-cli",
+  "heads/balthasar/crates/balthasar",
 ]
+exclude = ["heads/balthasar/vendor/candle-core"]
 resolver = "3"
+
+[patch.crates-io]
+candle-core = { path = "heads/balthasar/vendor/candle-core" }
 
 [workspace.package]
 edition = "2024"
 license = "MIT"
 publish = false
-version = "0.8.6"
+version = "0.9.0"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -55,7 +73,21 @@ magi-tools = { path = "crates/magi-tools" }
 magi-tui = { path = "crates/magi-tui" }
 magi-gateway = { path = "crates/magi-gateway" }
 
+balthasar-model = { path = "heads/balthasar/crates/balthasar-model" }
+balthasar-store = { path = "heads/balthasar/crates/balthasar-store" }
+balthasar-cli = { path = "heads/balthasar/crates/balthasar-cli" }
+balthasar-lua = { path = "heads/balthasar/crates/balthasar-lua" }
+balthasar-distil = { path = "heads/balthasar/crates/balthasar-distil" }
+balthasar-recall = { path = "heads/balthasar/crates/balthasar-recall" }
+balthasar-embed = { path = "heads/balthasar/crates/balthasar-embed" }
+balthasar-ipc = { path = "heads/balthasar/crates/balthasar-ipc" }
+balthasar-host = { path = "heads/balthasar/crates/balthasar-host" }
+balthasar-buffer = { path = "heads/balthasar/crates/balthasar-buffer" }
+balthasar-testkit = { path = "heads/balthasar/crates/balthasar-testkit" }
+
 anyhow = "1.0"
+libc = "0.2"
+rusqlite = { version = "0.37", features = ["bundled"] }
 base64 = "0.22"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 ciborium = "0.2"
@@ -70,7 +102,7 @@ syntect = { version = "5", default-features = false, features = ["default-syntax
 luna = { git = "https://github.com/onix-os/luna", tag = "v0.5.0" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "gzip"] }
 crossterm = { version = "0.28", default-features = false, features = ["bracketed-paste", "events", "event-stream"] }
-ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_28"] }
 rustix = { version = "0.38", features = ["fs", "net", "process", "pty", "termios", "stdio"] }
 serde = { version = "1.0", features = ["derive"] }
 # `preserve_order` so a JSON object keeps the order it arrived in. Without it every map is
@@ -97,6 +129,11 @@ lto = "fat"
 overflow-checks = true
 panic = "unwind"
 strip = "symbols"
+
+[profile.release-fast]
+inherits = "release"
+codegen-units = 16
+lto = "thin"
 
 # Optimised for size, not speed, because none of these is ever in a hot loop.
 #

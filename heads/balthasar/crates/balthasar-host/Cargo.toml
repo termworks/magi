@@ -1,0 +1,28 @@
+[package]
+name = "balthasar-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "balthasar's verbs: what another program may ask, and what it may not"
+
+[dependencies]
+balthasar-buffer.workspace = true
+# For `CLIENT`: the library that speaks this surface, served from the server so a consumer
+# cannot hold a stale copy of it. One did.
+balthasar-lua.workspace = true
+balthasar-ipc.workspace = true
+balthasar-model.workspace = true
+balthasar-recall.workspace = true
+balthasar-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+rustix = { version = "1", features = ["net", "process", "fs", "stdio"] }
+
+[dev-dependencies]
+balthasar-lua.workspace = true
+rusqlite.workspace = true
+
+[lints]
+workspace = true

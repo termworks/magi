@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.9.0] - 2026-12-08
+
+### <!-- 0 -->⛰️  Features
+
+- Unify all four heads
+
+### <!-- 3 -->📚 Documentation
+
+- Centralize documentation in mdbook
+- Shorten workspace overview
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Align tooling and unified version
+
 ## [0.8.6] - 2026-11-28
 
 ### <!-- 0 -->⛰️  Features

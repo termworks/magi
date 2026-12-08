@@ -112,7 +112,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, footer_data: &FooterData) -> u
             ..Default::default()
         }
     };
-    let prompt_lines = prompt::render(
+    let mut prompt_lines = prompt::render(
         &app.editor,
         area.width,
         rows,
@@ -197,6 +197,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, footer_data: &FooterData) -> u
     if let Some(lit) = lit.as_ref() {
         docking::flash_in_view(app, lit, &mut view, &shown);
     }
+    magi_tui::clean::scrub_lines(&mut view);
     frame.render_widget(Paragraph::new(view), anchored);
     docking::draw(frame, app, dock_area, docked, lit.as_ref());
     if above && live_area.y > area.y {
@@ -254,6 +255,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, footer_data: &FooterData) -> u
         }),
         magi_proto::tooling::Place::Block => docking::held_rect(app, held, area),
     });
+    magi_tui::clean::scrub_lines(&mut prompt_lines.lines);
     frame.render_widget(Paragraph::new(prompt_lines.lines), prompt_area);
     frame.render_widget(
         Paragraph::new(footer::render(footer_data, &status_line.spans, area.width)),
@@ -313,10 +315,9 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, footer_data: &FooterData) -> u
         // and a box with a gap in it reads as damaged. Light lines with arc corners, the only
         // weight Unicode gives rounded corners to.
         frame.render_widget(ratatui::widgets::Clear, panel);
-        frame.render_widget(
-            Paragraph::new(open.framed(panel.width, page, app.tick, pane_scan)),
-            panel,
-        );
+        let mut framed = open.framed(panel.width, page, app.tick, pane_scan);
+        magi_tui::clean::scrub_lines(&mut framed);
+        frame.render_widget(Paragraph::new(framed), panel);
     }
 
     // A surface that asked for the float draws there: framed, titled with its tool, filled with
@@ -334,11 +335,12 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, footer_data: &FooterData) -> u
                 .title(format!(" {} ", held.tool)),
             panel,
         );
-        let lines = if held.drawn.is_empty() {
+        let mut lines = if held.drawn.is_empty() {
             vec![ratatui::text::Line::from(held.about.clone())]
         } else {
             magi_tui::painted::lines(&held.drawn, ratatui::style::Style::default())
         };
+        magi_tui::clean::scrub_lines(&mut lines);
         frame.render_widget(
             Paragraph::new(lines),
             magi_tui::pane::Pane::surface_inside(panel),

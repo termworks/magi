@@ -1,0 +1,764 @@
+//! `melchior` — the agent layer, as a program.
+//!
+//! | | |
+//! |---|---|
+//! | `melchior serve` | binds this session's socket and answers for it, for as long as its parent lives |
+//! | `melchior tool` | the tool a model calls, spoken over the harness's own pipe protocol |
+//! | `melchior models` | what this machine could talk to, as cards |
+//! | `melchior ask` | run a turn against one, streaming what it says |
+//! | `melchior lua-api` | prints the client library, for redirecting into a config directory |
+//!
+//! Nothing here is a daemon: `serve` is a child that exits when its parent's pipe closes, and
+//! `ask` is tied to the magi by [`tied`]. Up on stdin and down on stdout, one JSON object a line.
+
+use std::io::{BufRead, Write};
+mod event_start;
+
+fn main() -> std::io::Result<()> {
+    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv == ["event-capabilities"] {
+        return std::io::stdout()
+            .lock()
+            .write_all(event_start::CAPABILITIES);
+    }
+    let event_bootstrap = event_start::requested(&mut argv)?;
+    let mut args = argv.into_iter();
+    match args.next().as_deref() {
+        Some("serve") => serve(&flags(args), event_bootstrap),
+        Some("tool") => tool::run(),
+        Some("brief") => {
+            let asked = flags(args);
+            brief(asked.get("project").map(String::as_str), &asked);
+            Ok(())
+        }
+        Some("models") => melchior::mind::speaking::models(&flags(args)),
+        Some("card") => melchior::mind::speaking::card(&flags(args)),
+        // Before stdin is read: from there on the turn holds a connection with no timeout over it.
+        Some("ask") => {
+            tied::to_magi()?;
+            let _events = event_start::activate(event_bootstrap)?;
+            melchior::mind::speaking::ask(&flags(args))
+        }
+        Some("needs") => melchior::mind::speaking::needs(&flags(args)),
+        Some("configure") => melchior::mind::speaking::configure(&flags(args)),
+        Some("auth") => signing(args),
+        // `client` is the family's name for it; `lua-api` is what this program called it first.
+        // Bare it is source, for redirecting into a file; framed when an encoding is asked for.
+        Some("client" | "lua-api") => {
+            let asked = flags(args);
+            if asked.contains_key("json") || asked.contains_key("cbor") {
+                let mut out = std::io::stdout().lock();
+                melchior::mind::speaking::reply(
+                    &mut out,
+                    melchior::mind::speaking::As::asked(&asked),
+                    &[melchior::CLIENT],
+                )
+            } else {
+                print!("{}", melchior::CLIENT);
+                Ok(())
+            }
+        }
+        Some("fork") => fork(&flags(args)),
+        Some("verbs") => melchior::mind::speaking::verbs(&flags(args)),
+        Some("acknowledge") => melchior::mind::speaking::acknowledge(&flags(args)),
+        Some("--help" | "-h" | "help") => {
+            print!("{USAGE}");
+            Ok(())
+        }
+        Some("--version" | "-V") => {
+            println!("melchior {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        // A verb this program does not have is a machine's question, so it gets a machine's
+        // answer: the reply shape, on stdout, at exit 0. Usage is for `--help`, where a person
+        // asked; an argument parser's exit 2 cannot be told from the binary being absent.
+        Some(other) => {
+            let mut out = std::io::stdout().lock();
+            melchior::mind::speaking::refuse(
+                &mut out,
+                melchior::mind::speaking::As::asked(&flags(args)),
+                &format!("no such call: {other}"),
+                melchior::wire::Fault::Refused,
+            )
+        }
+        None => {
+            eprint!("{USAGE}");
+            std::process::exit(2);
+        }
+    }
+}
+
+/// How many requests to be taken on may wait for a person at once.
+const ASKED_AT_ONCE: usize = 8;
+
+/// What a person gets from `melchior --help`, and from a bare `melchior` on stderr.
+const USAGE: &str = "\
+usage: melchior serve | tool | fork | brief | models | card | ask | client | verbs
+
+  serve     bind this session's socket and answer for it
+  tool      the vocabulary a model calls, one exec per request
+  brief     what to tell a model about the sessions a prompt named
+  models    what this machine could talk to  [--refresh] [--json|--cbor]
+  card      one model in full: --model ID    [--json|--cbor]
+  ask       run a turn, an Ask on stdin      [--json|--cbor]
+  client    print the Lua client library     [--json|--cbor]
+  verbs     what a session answers           [--json|--cbor]
+";
+
+#[path = "main/adopting.rs"]
+mod adopting;
+mod ending;
+#[path = "main/roster.rs"]
+mod roster;
+#[path = "main/status.rs"]
+mod status;
+mod tied;
+mod tool;
+
+/// What the parent tells us, one JSON object per line on stdin.
+#[derive(serde::Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum Told {
+    /// What this session is doing now, so `status` answers truthfully rather than plausibly.
+    Doing {
+        busy: bool,
+        /// For how long, in seconds.
+        #[serde(default)]
+        working_for: u64,
+        /// How many are still unread, keeping the newest; `None` leaves the inbox alone.
+        #[serde(default)]
+        waiting: Option<usize>,
+        /// The ids of messages the harness has read, taken out by id; outranks `waiting`.
+        #[serde(default)]
+        read: Option<Vec<String>>,
+        /// The coarse phase, if the harness reports one; defaulted so an older one still updates the rest.
+        #[serde(default)]
+        phase: Option<String>,
+        #[serde(default)]
+        cause: Option<String>,
+        #[serde(default)]
+        spent: Option<Vec<serde_json::Value>>,
+    },
+    /// The secret a `stop` must quote, handed over on this pipe rather than in the environment.
+    /// The first one is taken and any later one ignored.
+    Token { token: String },
+    /// What the person said to a request this session was asked to answer.
+    Answered {
+        /// Which request, as [`Heard::Asked`] named it.
+        id: String,
+        accept: bool,
+        /// Anything the accepting harness wants the adopted one to have, carried unread.
+        #[serde(default)]
+        handover: Option<String>,
+    },
+}
+
+/// What we tell the parent, one JSON object per line on stdout.
+#[derive(serde::Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum Heard {
+    /// Ready: the socket is bound and this session can be reached.
+    Listening {
+        at: String,
+        /// And as whom, since the name may have been chosen here rather than handed down.
+        #[serde(rename = "as")]
+        named: String,
+        /// Which run this session belongs to, as written in its `.session` note.
+        run: String,
+    },
+    /// A message arrived for this session.
+    Message {
+        /// Which message, for the harness to name once it has read it.
+        id: String,
+        /// Who sent it, as `project/role/id`.
+        who: String,
+        sort: String,
+        text: String,
+        /// The message it answers, when it answers one.
+        about: Option<String>,
+    },
+    /// Who else is in this project, pushed whenever that changes.
+    Around {
+        /// Every session listening, this one included.
+        agents: Vec<Peer>,
+    },
+    /// A watched agent's phase changed — a mechanical edge for the harness to react to, not a
+    /// message a model reads. Emitted for this session's children and its parent.
+    Signal {
+        from: String,
+        /// The phase it entered — the signal's kind: `finished`, `blocked`, `working`, …
+        kind: String,
+        /// How `from` stands to this session: `child` or `parent`. What decides the reaction.
+        kin: String,
+        cause: Option<String>,
+    },
+    /// Somebody with the right to stop this session did.
+    Stopped,
+    /// Another session is asking to become this one's child, and a person has to answer.
+    Asked {
+        id: String,
+        /// Who is asking, as `project/role/id`.
+        who: String,
+        why: String,
+    },
+    /// A session this one asked to be taken on by has accepted. Carries what that session lent
+    /// it, which goes to the harness and never into a transcript a model can read.
+    Adopted {
+        /// Who took this session on, as `project/role/id`.
+        by: String,
+        handover: Option<String>,
+    },
+}
+
+/// One session listening in this project, as a harness needs it.
+#[derive(serde::Serialize, Clone, PartialEq, Eq)]
+struct Peer {
+    id: String,
+    /// What it says it is for, one word. `main` for an agent that never said.
+    role: String,
+    /// Where its harness draws it, or `null` for one that published no screen — read off the note
+    /// left at announce time, see [`directory::screens`](melchior::directory::screens).
+    ui: Option<String>,
+    /// Who started it — the id in its `.parent` note — or `null` for a main, so a harness can draw
+    /// the run as the tree it is.
+    parent: Option<String>,
+    /// Which run it belongs to — the `.session` note — so a harness can show one run's tree alone.
+    session: Option<String>,
+    /// Whether it is in a turn right now, and for how long, and how much is waiting in its inbox —
+    /// asked of its own socket. Absent (false/0) for one that did not answer in time.
+    busy: bool,
+    working_for: u64,
+    waiting: usize,
+    /// The coarse phase a coordinator reads; `null` for a peer whose harness does not report one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phase: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<String>,
+    /// The piece of work it has claimed, if any.
+    claim: Option<String>,
+    /// What it has spent, a row per model, as its harness reported it; left out when nothing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    spent: Vec<serde_json::Value>,
+}
+
+/// `melchior fork` — a name and a secret for a session this one is about to start, printed as
+/// JSON. `--role` and `--role-description` say what the child is for at birth, so it is never on
+/// the roster described as `main` while a coordinator is routing by description.
+fn fork(asked: &std::collections::BTreeMap<String, String>) -> std::io::Result<()> {
+    let Some(me) = melchior::directory::mine() else {
+        return Err(std::io::Error::other(
+            "`fork` is asked by a session, of itself: nothing here says which session this is",
+        ));
+    };
+    let mut held = melchior::directory::dial(&me, &me)?;
+    let naming = match asked.get("role") {
+        None => Vec::new(),
+        Some(name) => vec![
+            serde_json::Value::String(name.clone()),
+            asked
+                .get("role-description")
+                .map_or(serde_json::Value::Null, |said| {
+                    serde_json::Value::String(said.clone())
+                }),
+        ],
+    };
+    let reply = held.call("mint", naming)?;
+    if !reply.ok {
+        return Err(std::io::Error::other(
+            reply.error.unwrap_or_else(|| "mint refused".to_owned()),
+        ));
+    }
+    let Some(child) = reply.result.first() else {
+        return Err(std::io::Error::other("mint answered nothing"));
+    };
+    melchior::noted!("fork: minted {}", melchior::noted::redacted(child));
+    println!("{child}");
+    Ok(())
+}
+
+/// Bind this session's socket and answer for it until the parent lets go.
+///
+/// `--project` when nothing in the environment says which session this is. `--role` and
+/// `--role-description` are one source taken whole, outranking `MAGI_MELCHIOR_ROLE` and the
+/// config. `--ui <path>` is where the harness draws this session, written to a note beside the
+/// socket — see [`directory::screens`](melchior::directory::screens).
+fn serve(
+    asked: &std::collections::BTreeMap<String, String>,
+    event_bootstrap: bool,
+) -> std::io::Result<()> {
+    tied::to_magi()?;
+
+    let me = match (melchior::directory::mine(), asked.get("project")) {
+        (Some(me), _) => me,
+        // A root names itself, then becomes itself again with that name in its environment, so
+        // every call it makes is attributed to it the way a child's are. Same pid, same pipes.
+        (None, Some(project)) => {
+            use std::os::unix::process::CommandExt;
+            let me = melchior::directory::free_in(project);
+            let why = std::process::Command::new("/proc/self/exe")
+                .arg0(melchior::NAME)
+                .args(std::env::args_os().skip(1))
+                .env(melchior::inherited::PROJECT, &me.project)
+                .env(melchior::inherited::ID, &me.id)
+                .exec();
+            eprintln!("melchior serve: could not take the name {}: {why}", me.id);
+            std::process::exit(1);
+        }
+        (None, None) => {
+            eprintln!(
+                "melchior serve: no session to be. Pass --project, or set {} and {} — one of them \
+                 has to say which session this is answering for, and nothing on disk can be \
+                 asked instead.",
+                melchior::inherited::PROJECT,
+                melchior::inherited::ID
+            );
+            std::process::exit(2);
+        }
+    };
+
+    let _events = event_start::activate(event_bootstrap)?;
+
+    // Flag, then environment, then config, then `main`, and whichever speaks first is taken
+    // whole: a name from one and a sentence from another describes a role nobody declared.
+    let role = melchior::directory::roles::resolve(
+        asked
+            .get("role")
+            .map(|written| {
+                melchior::directory::roles::Role::new(
+                    written,
+                    asked.get("role-description").map(String::as_str),
+                )
+            })
+            .or_else(|| {
+                asked
+                    .get("role-description")
+                    .map(|said| melchior::directory::roles::Role::new("", Some(said)))
+            }),
+        melchior::directory::roles::inherited(),
+        melchior::mind::setup::assigned("role")
+            .as_ref()
+            .and_then(serde_json::Value::as_str)
+            .and_then(melchior::directory::roles::Role::read),
+    );
+    let me = melchior::identity::Identity {
+        role: role.name.clone(),
+        ..me
+    };
+    let ui = asked.get("ui").map(std::path::PathBuf::from);
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async move {
+        // Before anything is bound or written down, so a signal arriving early finds nothing.
+        let mut ending = ending::Ending::watching()?;
+        let (about_tx, about_rx) = tokio::sync::watch::channel(melchior::answering::About {
+            me: me.clone(),
+            parent: melchior::directory::parent_of(&me),
+            // Only ever from the pipe: see `Told::Token`.
+            token: None,
+            busy: false,
+            working_for: 0,
+            inbox: Vec::new(),
+            minted: std::collections::BTreeMap::new(),
+            phase: None,
+            cause: None,
+            spent: Vec::new(),
+            adopted_token: None,
+        });
+        let about_tx = std::sync::Arc::new(about_tx);
+        let (arrived_tx, mut arrived) = tokio::sync::mpsc::channel(64);
+        let (asked_tx, mut asked) = tokio::sync::mpsc::channel(16);
+        let (adopted_tx, mut adopted) = tokio::sync::mpsc::channel(4);
+        let (stopped_tx, mut stopped) = tokio::sync::mpsc::channel(1);
+        // Children this session named. The secret a `stop` has to quote back is held here only.
+        let (minted_tx, mut minted) = tokio::sync::mpsc::channel::<(String, String)>(4);
+        let (named_tx, mut named) =
+            tokio::sync::mpsc::channel::<melchior::directory::roles::Role>(4);
+        // The roster with everyone's live status, gathered on a thread of its own: it dials every
+        // peer, and a blocking dial has no place in the async loop.
+        let (roster_tx, mut roster) = tokio::sync::mpsc::channel::<Vec<Peer>>(4);
+        {
+            let me = me.clone();
+            std::thread::spawn(move || {
+                let mut known = std::collections::BTreeMap::new();
+                loop {
+                    if roster_tx.blocking_send(roster::around(&me, &mut known)).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+            });
+        }
+
+        // Bound first, under its lock, so a second session given the same name fails here and
+        // writes over none of the first's notes.
+        let at = melchior::directory::listening_at(&me);
+        let (listener, lease) = match melchior::serving::listening_on(&at).await {
+            Ok(bound) => bound,
+            Err(why) => {
+                return Err(std::io::Error::other(format!("melchior serve: {}: {why}", at.display())));
+            }
+        };
+        // Then the notes, so the tree can be read off the directory. Refused rather than served
+        // when they will not land: without them a session reads as a main.
+        if let Err(why) = melchior::directory::announce(&me, &role, ui.as_deref()) {
+            lease.release();
+            return Err(std::io::Error::other(format!("melchior serve: {why}")));
+        }
+        // Read back from the note `announce` just wrote, so the directory holds one answer.
+        let run = melchior::directory::sessions::session_of(&me).unwrap_or_else(|| me.id.clone());
+        // The asks this session's coordinator starts carry its directory and no name.
+        if let Some(given) = melchior::mind::setup::given_dir()
+            && let Err(why) = melchior::directory::sessions::gave(&me, &given)
+        {
+            eprintln!("melchior serve: {why}");
+        }
+        say(&Heard::Listening {
+            at: at.display().to_string(),
+            named: me.full(),
+            run: run.clone(),
+        });
+        melchior::noted!("serve: {} listening at {}", me.full(), at.display());
+        tokio::spawn(async move {
+            let _ = melchior::serving::accept(
+                listener,
+                melchior::serving::Serving {
+                    about: about_rx,
+                    arrived: arrived_tx,
+                    asked: asked_tx,
+                    adopted: adopted_tx,
+                    stopped: stopped_tx,
+                    minted: minted_tx.clone(),
+                    named: named_tx.clone(),
+                },
+            )
+            .await;
+        });
+
+        // Who else is in the project, on a slow tick. There is no event to hook: the directory is
+        // the registry, and a session appears in it by binding a socket.
+        let mut listed: Vec<Peer> = Vec::new();
+        let mut sweep = tokio::time::interval(std::time::Duration::from_secs(2));
+        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        // The parent's side of the pipe, read on a thread because it is a blocking stdin.
+        let (told_tx, mut told) = tokio::sync::mpsc::channel::<Told>(16);
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<Told>(&line) {
+                    // A line we cannot read is the parent's bug, not a reason to stop answering.
+                    Err(why) => eprintln!("melchior serve: {why}"),
+                    Ok(told) => {
+                        if told_tx.blocking_send(told).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+
+        // Requests not yet answered. Held here because the answer arrives on the pipe, long after
+        // the connection that carried the question has closed.
+        let mut pending: Vec<melchior::wire::Request> = Vec::new();
+        loop {
+            tokio::select! {
+                // One inbox, the one `About` holds; bounded, so a ring runs out of room.
+                Some(message) = arrived.recv() => {
+                    say(&Heard::Message {
+                        id: message.id.clone(),
+                        who: message.from.clone(),
+                        sort: name_of(message.sort),
+                        text: message.text.clone(),
+                        about: message.about.clone(),
+                    });
+                    about_tx.send_modify(|about| {
+                        melchior::answering::keeping::kept(&mut about.inbox, message);
+                    });
+                }
+                // Held until the person answers, one per asker and a few at most.
+                Some(request) = asked.recv() => {
+                    pending.retain(|held| held.from != request.from);
+                    if pending.len() >= ASKED_AT_ONCE {
+                        let (me, them) = (me.clone(), request.from.clone());
+                        tokio::task::spawn_blocking(move || {
+                            if let Some(them) = melchior::identity::Identity::read(&them) {
+                                let said = format!(
+                                    "`{}` has {ASKED_AT_ONCE} requests to be taken on waiting \
+                                     already; ask again later.",
+                                    me.full()
+                                );
+                                melchior::directory::answer_request(&them, &me, &said);
+                            }
+                        });
+                        continue;
+                    }
+                    say(&Heard::Asked {
+                        id: request.id.clone(),
+                        who: request.from.clone(),
+                        why: request.why.clone(),
+                    });
+                    pending.push(request);
+                }
+                // Straight up the pipe, never into the inbox: a handover is not a model's to read.
+                Some((by, handover, secret)) = adopted.recv() => {
+                    // The stop secret stays here for the loop; only `by`/`handover` reach the harness.
+                    if let Some(secret) = secret {
+                        about_tx.send_modify(|about| about.adopted_token = Some(secret));
+                    }
+                    say(&Heard::Adopted { by, handover });
+                }
+                // A child this session named. The secret is held here and said nowhere else.
+                Some((id, token)) = minted.recv() => {
+                    about_tx.send_modify(|about| {
+                        about.minted.insert(id, token);
+                    });
+                }
+                // The note first, then the copy this session answers with: peers route by the
+                // note, and a peer that saw the old one would route by it.
+                Some(role) = named.recv() => {
+                    match melchior::directory::roles::given(&me.project, &me.id, &role) {
+                        Ok(()) => about_tx.send_modify(|about| about.me.role.clone_from(&role.name)),
+                        Err(why) => eprintln!("melchior: {} is still {}: {why}", me.id, me.role),
+                    }
+                }
+                // `None` is the parent letting go. Matched rather than left to `else`: a
+                // `select!` arm whose pattern does not match is disabled, not taken.
+                told = told.recv() => match told {
+                    None => break,
+                    Some(Told::Doing { busy, working_for, waiting, read, phase, cause, spent }) => {
+                        about_tx.send_modify(|about| {
+                            about.busy = busy;
+                            about.working_for = working_for;
+                            about.phase = phase;
+                            about.cause = cause;
+                            if let Some(spent) = spent {
+                                about.spent = spent;
+                            }
+                            melchior::answering::keeping::consumed(
+                                &mut about.inbox,
+                                read.as_deref(),
+                                waiting,
+                            );
+                        });
+                    }
+                    Some(Told::Token { token }) => {
+                        about_tx.send_if_modified(|about| {
+                            let first = about.token.is_none();
+                            if first {
+                                about.token = Some(token);
+                            }
+                            first
+                        });
+                    }
+                    // Written by the side that consented: an asker writing its own note would be
+                    // a session appointing its own parent. Told either way, off the loop.
+                    Some(Told::Answered { id, accept, handover }) => {
+                        let Some(at) = pending.iter().position(|held| held.id == id) else {
+                            continue;
+                        };
+                        let request = pending.remove(at);
+                        let (me, about) = (me.clone(), std::sync::Arc::clone(&about_tx));
+                        tokio::task::spawn_blocking(move || {
+                            adopting::answered(&me, &request, accept, handover.as_deref(), &about);
+                        });
+                    }
+                },
+                Some(()) = stopped.recv() => {
+                    say(&Heard::Stopped);
+                    break;
+                }
+                // The roster with each peer's live status, gathered off-thread; pushed only when it
+                // changed — a peer that turned busy or took a claim is a change worth redrawing.
+                Some(now) = roster.recv() => {
+                    if now != listed {
+                        let my_parent = about_tx.borrow().parent.clone();
+                        let watched =
+                            melchior::directory::watches::watched_by(&me.project, &me.id);
+                        for signal in
+                            roster::signal_changes(&me.id, my_parent.as_deref(), &watched, &listed, &now)
+                        {
+                            say(&signal);
+                        }
+                        roster::noted(&listed, &now);
+                        listed = now;
+                        say(&Heard::Around { agents: listed.clone() });
+                    }
+                }
+                _ = sweep.tick() => {
+                    // Re-read on the tick: being adopted happens to this session from outside it,
+                    // and no variable can be set on a process already running.
+                    let mine = melchior::directory::parent_of(&me);
+                    if mine != about_tx.borrow().parent {
+                        about_tx.send_modify(|about| about.parent.clone_from(&mine));
+                    }
+                }
+                () = ending.came() => break,
+                else => break,
+            }
+        }
+        melchior::noted!("serve: {} ends", me.full());
+        melchior::directory::forget(&me);
+        // A run this session began ends with it, and so does what the run spent.
+        if melchior::directory::sessions::inherited().is_none() {
+            let kept = melchior::mind::spending::Ledger::kept();
+            melchior::mind::spending::Ledger::at(&kept, &run).close();
+        }
+        lease.release();
+        // And the directory itself, which refuses while anybody else is still in the project.
+        melchior::directory::leave(&me.project);
+        Ok(())
+    })
+}
+
+fn name_of(sort: melchior::wire::Sort) -> String {
+    serde_json::to_value(sort)
+        .ok()
+        .and_then(|value| value.as_str().map(ToOwned::to_owned))
+        .unwrap_or_else(|| "note".to_owned())
+}
+
+/// One line to the parent, flushed every time because the parent is waiting on it.
+fn say(heard: &Heard) {
+    let Ok(line) = serde_json::to_string(heard) else {
+        return;
+    };
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}
+
+/// `--name value` pairs, as a caller wrote them. Repeats accumulate under one key separated by
+/// newlines, because `--name a --name b` is how a shell says "these several".
+fn flags(args: impl Iterator<Item = String>) -> std::collections::BTreeMap<String, String> {
+    let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut args = args.peekable();
+    while let Some(flag) = args.next() {
+        let Some(key) = flag.strip_prefix("--") else {
+            continue;
+        };
+        let (key, value) = match key.split_once('=') {
+            Some((key, value)) => (key.to_owned(), value.to_owned()),
+            None => {
+                // A flag with another flag after it, or with nothing after it, is a bare yes.
+                let takes = args.peek().is_some_and(|next| !next.starts_with("--"));
+                let value = if takes {
+                    args.next().unwrap_or_default()
+                } else {
+                    "yes".to_owned()
+                };
+                (key.to_owned(), value)
+            }
+        };
+        if value.is_empty() {
+            continue;
+        }
+        out.entry(key)
+            .and_modify(|held| {
+                held.push('\n');
+                held.push_str(&value);
+            })
+            .or_insert(value);
+    }
+    out
+}
+
+/// What a harness should put in front of a model about the sessions a prompt named, printed.
+fn brief(project: Option<&str>, asked: &std::collections::BTreeMap<String, String>) {
+    let named: Vec<String> = asked
+        .get("name")
+        .map(|names| names.lines().map(ToOwned::to_owned).collect())
+        .unwrap_or_default();
+    if named.is_empty() {
+        return;
+    }
+    let me = melchior::directory::mine()
+        .or_else(|| project.map(|project| melchior::identity::free_of(project, &[])));
+    let standing = me.map(|me| melchior::verbs::Standing {
+        inbox: melchior::directory::inbox_of(&me),
+        forked: melchior::directory::children(&me),
+        parent: melchior::directory::parent_of(&me),
+        minted: std::collections::BTreeMap::new(),
+        me: me.full(),
+    });
+    print!(
+        "{}",
+        melchior::briefing::about(&named, &standing.unwrap_or_default())
+    );
+}
+
+/// `melchior auth login|logout|status`, on a runtime of its own for the loopback redirect.
+fn signing(mut args: impl Iterator<Item = String>) -> std::io::Result<()> {
+    let what = args.next().unwrap_or_else(|| "status".to_owned());
+    if what == "--stdio" {
+        return melchior::mind::signing::manage::stdio();
+    }
+    let who = args.next().unwrap_or_default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let done = match what.as_str() {
+        "login" => runtime.block_on(melchior::mind::signing::login(&who)),
+        "logout" => melchior::mind::signing::logout(&who),
+        "status" => melchior::mind::signing::status(),
+        other => {
+            eprintln!("melchior auth: no such command: {other}");
+            eprintln!("usage: melchior auth login <provider> | logout <provider> | status");
+            std::process::exit(2);
+        }
+    };
+    if let Err(why) = done {
+        eprintln!("melchior auth: {why}");
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod flag_tests {
+    use super::flags;
+
+    fn parse(args: &[&str]) -> std::collections::BTreeMap<String, String> {
+        flags(args.iter().map(|a| (*a).to_owned()))
+    }
+
+    #[test]
+    fn a_flag_with_a_value_takes_it() {
+        assert_eq!(
+            parse(&["--project", "magi"]).get("project"),
+            Some(&"magi".to_owned())
+        );
+        assert_eq!(
+            parse(&["--project=magi"]).get("project"),
+            Some(&"magi".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_bare_flag_is_a_yes_rather_than_nothing() {
+        assert_eq!(parse(&["--cbor"]).get("cbor"), Some(&"yes".to_owned()));
+    }
+
+    #[test]
+    fn a_bare_flag_does_not_swallow_the_one_after_it() {
+        let asked = parse(&["--ready", "--cbor"]);
+        assert_eq!(asked.get("ready"), Some(&"yes".to_owned()));
+        assert_eq!(asked.get("cbor"), Some(&"yes".to_owned()), "{asked:?}");
+    }
+
+    #[test]
+    fn repeats_still_accumulate() {
+        assert_eq!(
+            parse(&["--name", "a", "--name", "b"]).get("name"),
+            Some(&"a\nb".to_owned())
+        );
+    }
+}
+
+/// The pipe is a wire between two repositories, so its spellings are pinned here.
+#[cfg(test)]
+#[path = "main/pipe.rs"]
+mod pipe;

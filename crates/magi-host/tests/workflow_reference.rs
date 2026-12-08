@@ -2,7 +2,7 @@ use magi_host::skills::{ENTRIES_MOST, FILE_MOST, METADATA_MOST, Roots, invocatio
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-const REFERENCE: &str = include_str!("../../../WORKFLOWS.md");
+const REFERENCE: &str = include_str!("../../../book/src/magi/workflows.md");
 
 fn example(language: &str) -> Option<&str> {
     let (_, remaining) = REFERENCE.split_once(&format!("```{language}\n"))?;
