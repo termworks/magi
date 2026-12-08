@@ -1,17 +1,6 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="misc/casper-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="misc/casper.svg">
-    <img src="misc/casper.svg" alt="casper" width="180">
-  </picture>
-</p>
+# Casper — Tools & Surfaces
 
-<p align="center"><em>The tools a coding agent runs, and the screen they draw on.</em></p>
-
-<p align="center">
-  <a href="https://claude.ai/code/artifact/cf3ff7f0-1c1d-472a-b01e-d08a854178b1"><strong>How the four fit together</strong></a> —
-  a turn end to end, writing a tool, memory both directions, what may run
-</p>
+*The tools a coding agent runs, and the screen they draw on.*
 
 A separate binary a harness runs to do things: read a file, search a tree, run a command, and —
 when a tool needs more than a line of output — hold rows on the harness's own screen and draw
@@ -91,7 +80,7 @@ The read renderer receives bounded selected `text`, `said`, `span` and
 Images keep their existing attachment path.
 
 A supporting coordinator must negotiate and echo the capability outside model
-arguments and provide complete mutation guards; see [FAMILY.md](FAMILY.md#file-revision-compatibility).
+arguments and provide complete mutation guards; see [The Family Contract](../architecture/family.md#file-revision-compatibility).
 Native mutations refuse unguarded old-coordinator calls. Text observations retain
 the complete UTF-8/no-NUL/strictly-below-1-MiB editable bound. Raster attachments do
 not carry text revision receipts, and nested script reads do not refresh an outer
@@ -129,7 +118,7 @@ in as a declaration. Network operations are implemented in Rust behind those dec
 tool of your own goes in the same file.
 
 `code` is a port of [maki](https://github.com/tontinton/maki)'s `index` tool, under its MIT
-license: see [THIRD_PARTY.md](THIRD_PARTY.md).
+license: see [Third-Party Code](third-party.md).
 
 ## Grammars for `code`
 
@@ -175,7 +164,7 @@ fetches and builds every grammar into `target/grammars`, where the tests look wh
 Casper is also an **MCP client**: trusted `mcp_servers` settings connect to external servers
 over stdio or Streamable HTTP. Their discovered tools appear in `casper tools` and Magi as
 `mcp__<server>__<tool>`. Resources and prompts have namespaced bridge tools. This is generic;
-there is no Blender-specific executor. See [MCP_CLIENT.md](docs/MCP_CLIENT.md) for setup and tests.
+there is no Blender-specific executor. See [External MCP Servers](mcp-client.md) for setup and tests.
 
 `casper mcp --root /path/to/project --tools=read,web` exposes configured tools using the
 official Rust MCP SDK over stdio. Disabled and hidden tools are not exposed. Tool failures are
@@ -193,7 +182,7 @@ The `web` tool searches for sources or fetches an HTTP(S) page and extracts read
 links. It uses a native Rust HTTP client, does not execute page scripts and needs no additional
 runtime. Fetching is reading, not interactive website automation.
 
-See [MCP_WEB.md](MCP_WEB.md) for configuration, trust boundaries, examples and HTTP tests.
+See [MCP & Web Reading](mcp-web.md) for configuration, trust boundaries, examples and HTTP tests.
 
 ## Surfaces
 

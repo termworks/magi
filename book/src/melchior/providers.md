@@ -33,7 +33,7 @@ bounded `auth --stdio` extension, private atomic credential storage and authorit
 readiness; Magi presents controls and cancels/reaps the model-role process. Casper's
 tools/MCP and Balthasar's memory are unchanged. Keys do not enter prompt history,
 observer events or snapshots. Environment keys retain precedence; local removal
-does not revoke a vendor token. See [LOGIN.md](LOGIN.md) for usage and storage limits.
+does not revoke a vendor token. See [Provider Logins](../magi/login.md) for usage and storage limits.
 The bundled catalog has **no OAuth presets**: provider registrations, subscription
 adapters, device flows, cloud credentials and full Phase 04 qualification remain open.
 Melchior's full verification passes; Magi's 24 focused login/palette tests, full local
@@ -1357,7 +1357,7 @@ subscription endpoint validation, account-filtered models, and protocol-specific
 Bearer headers. Magi's existing float displays a neutral device reply with open,
 copy-code/link and cancel actions. No tool execution/MCP or memory implementation
 was added. Logout fences pending login writes, and renewal preserves the existing
-credential-bound Responses preflight contract. See [LOGIN.md](LOGIN.md) for usage.
+credential-bound Responses preflight contract. See [Provider Logins](../magi/login.md) for usage.
 
 The bundled selection adds 14 complete pinned candidates and retains the legacy
 Sonnet 4.5 entry. Pending GPT/Claude compatibility mappings and the System One

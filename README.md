@@ -13,9 +13,9 @@ Four independent Rust binaries built from one workspace, sharing no Rust code an
 | Binary | Location | Role |
 |---|---|---|
 | **magi** | `crates/` | Harness — TUI, detached host daemon, HTTP/WS gateway, ACP adapter |
-| **casper** | [heads/casper](heads/casper/README.md) | Jailed machine tools, MCP client/server, terminal surfaces |
-| **melchior** | [heads/melchior](heads/melchior/README.md) | Model providers, OAuth/keys, spend caps, multi-agent coordination |
-| **balthasar** | [heads/balthasar](heads/balthasar/README.md) | SQLite transcripts, witness-based memory, context-window layout |
+| **casper** | `heads/casper/` | Jailed machine tools, MCP client/server, terminal surfaces |
+| **melchior** | `heads/melchior/` | Model providers, OAuth/keys, spend caps, multi-agent coordination |
+| **balthasar** | `heads/balthasar/` | SQLite transcripts, witness-based memory, context-window layout |
 
 ## Build & Run
 
@@ -24,7 +24,7 @@ cargo build                # build all four binaries into target/debug/
 oslo make build            # release binaries into target/release/
 oslo make install          # install all four binaries + configs
 oslo make run              # run magi with freshly built siblings
-oslo make verify           # fmt, check, test, clippy, gates, audit, deny
+oslo make verify           # fmt, check, test, clippy, gates, machete, rustdoc
 ```
 
 With Nix:
@@ -33,6 +33,13 @@ With Nix:
 nix profile install github:termworks/magi
 ```
 
-## Docs
+## Book & Documentation
 
-[FAMILY.md](FAMILY.md) · [ROLES.md](ROLES.md) · [EVENTS.md](EVENTS.md) · [WORKFLOWS.md](WORKFLOWS.md) · [LOGIN.md](LOGIN.md) · [ACP.md](ACP.md) · [EXTENDING.md](EXTENDING.md)
+All documentation lives in [book/](book/src/SUMMARY.md) (mdBook):
+
+```sh
+oslo make book             # build HTML book into book/book/
+oslo make book-serve       # serve locally with live reload
+```
+
+[Overview](book/src/architecture/overview.md) · [Family Contract](book/src/architecture/family.md) · [Roles](book/src/architecture/roles.md) · [Sessions & Gateway](book/src/magi/sessions.md) · [Configuration](book/src/magi/configuration.md) · [Extending](book/src/extending/overview.md) · [Workflows](book/src/magi/workflows.md) · [Events](book/src/architecture/events.md) · [ACP](book/src/magi/acp.md)

@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 description = "The tooling interface: what a tool is, what it says, and what it shows"
 license.workspace = true
-readme = "README.md"
 publish.workspace = true
 
 [lib]

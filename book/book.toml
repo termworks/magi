@@ -1,0 +1,13 @@
+[book]
+authors = ["Trim Bresilla"]
+language = "en"
+title = "Magi"
+description = "Architecture, contracts, configuration, and reference for Magi and its four heads."
+
+[build]
+build-dir = "book"
+
+[output.html]
+default-theme = "navy"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/termworks/magi"

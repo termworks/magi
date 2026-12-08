@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 description = "One agent talking to another: naming, finding, reaching and refusing"
 license.workspace = true
-readme = "README.md"
 publish.workspace = true
 
 [lib]

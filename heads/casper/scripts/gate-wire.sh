@@ -110,7 +110,9 @@ shipped() {
 }
 
 # ---- one frame cap, FAMILY.md's, on every read and every write -------------------------------
-cap=$(sed -n 's/.*A frame is at most [0-9]* MiB (\([0-9 ]*\) bytes).*/\1/p' FAMILY.md | head -n 1 | tr -d ' ')
+family_doc="../../book/src/architecture/family.md"
+[ -f "$family_doc" ] || family_doc="FAMILY.md"
+cap=$(sed -n 's/.*A frame is at most [0-9]* MiB (\([0-9 ]*\) bytes).*/\1/p' "$family_doc" | head -n 1 | tr -d ' ')
 framer="$ROOT/framing.rs"
 most=$(sed -n 's/^pub const MOST: usize = \([0-9_ *]*\);$/\1/p' "$framer" 2>/dev/null | tr -d '_')
 if [ -z "$cap" ]; then
