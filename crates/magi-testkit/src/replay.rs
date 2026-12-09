@@ -252,6 +252,10 @@ impl FakeHarness {
             // A UI that dies mid-replay is expected, not exceptional: it is the detach path.
             if let Err(e) = self.session(stream).await
                 && !matches!(e, IpcError::Disconnected)
+                && !matches!(&e, IpcError::Io(io) if matches!(
+                    io.kind(),
+                    std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                ))
             {
                 return Err(e);
             }
@@ -264,6 +268,28 @@ impl FakeHarness {
         let mut writer = FrameWriter::new(write_half);
 
         let from = match reader.read::<UiCommand>().await? {
+            UiCommand::Inspect => {
+                let inspected = serde_json::json!({
+                    "session_id": "replay",
+                    "cwd": std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default(),
+                    "project": "magi",
+                    "named": "magi/main/alpha-rho",
+                    "role": "main",
+                    "status": { "kind": "idle" },
+                    "approvals": 0,
+                    "questions": 0,
+                    "approvers": 0,
+                    "unattended": "park",
+                    "profiles": [],
+                    "commands": [],
+                    "peers": [],
+                    "siblings": [true, true],
+                    "cost_micros": 0
+                });
+                writer.write(&inspected).await?;
+                return Ok(());
+            }
+            UiCommand::AttachLatest { .. } if !self.pace.is_zero() => Cursor::ZERO,
             UiCommand::AttachLatest { .. } => self
                 .recording
                 .events()
@@ -293,6 +319,13 @@ impl FakeHarness {
             writer.write(event).await?;
             if !self.pace.is_zero() {
                 tokio::time::sleep(self.pace).await;
+            }
+        }
+        if !self.pace.is_zero() {
+            while let Ok(cmd) = reader.read::<UiCommand>().await {
+                if matches!(cmd, UiCommand::Detach) {
+                    break;
+                }
             }
         }
         Ok(())

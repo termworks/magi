@@ -8,6 +8,10 @@
 
 <p align="center"><em>A coding agent for Linux.</em></p>
 
+<!-- demo:begin -->
+[![magi](https://asciinema.org/a/1275961.svg)](https://asciinema.org/a/1275961)
+<!-- demo:end -->
+
 Four independent Rust binaries built from one workspace, sharing no Rust code and talking over POSIX sockets and pipes:
 
 | Binary | Location | Role |

@@ -2,6 +2,10 @@
 
 *A coding agent for Linux, built as four independent Rust binaries in one workspace.*
 
+<!-- demo:begin -->
+[![magi](https://asciinema.org/a/1275961.svg)](https://asciinema.org/a/1275961)
+<!-- demo:end -->
+
 Three computers had to agree before NERV moved. **Magi** is the harness you talk to: a constellation of POSIX processes speaking over Unix domain sockets and pipes, with differential terminal rendering into native scrollback, an editor-grade prompt, detachable sessions, and an HTTP/WebSocket gateway for external UIs. Close the terminal and the turn keeps running.
 
 ## The Four Heads

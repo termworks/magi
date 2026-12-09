@@ -299,6 +299,19 @@ make.recipe{
     assert(oslo.run{ "sh", "-c", script }.ok, "the UI exited with an error")
   end,
 }
+
+make.recipe{
+  name = "demo-record",
+  desc = "record a headless asciinema cast into /tmp/magi-demos/magi.cast",
+  params = {
+    { "--recording", desc = "JSONL session to replay", default = "scripts/demo/session.jsonl" },
+    { "--out", desc = "output .cast path", default = "/tmp/magi-demos/magi.cast" },
+  },
+  run = function(a)
+    assert(oslo.run{ "scripts/demo/record.sh", a.recording or "scripts/demo/session.jsonl",
+                     a.out or "/tmp/magi-demos/magi.cast" }.ok, "demo recording failed")
+  end,
+}
 make.alias("r", "run")
 
 -- What somebody means by "run it". The daemon is not started here: magi starts its own, for
