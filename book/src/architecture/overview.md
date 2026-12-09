@@ -6,8 +6,7 @@ Magi is organized as a single Cargo workspace (`resolver = "3"`, Rust 2024) cont
 magi/
 ├── Cargo.toml                  # 26-crate workspace, unified lints & dependencies
 ├── Cargo.lock                  # Single lockfile
-├── flake.nix                   # Nix packages & pinned Rust toolchain devShell
-├── .muros.lua                  # Release build & binary cache pinning
+├── flake.nix                   # Nix packages, checks (all 4 binaries), and pinned Rust devShell
 ├── .env.lua                    # oslo direnv environment
 ├── .make.lua                   # oslo make recipes for build, install, test, gates, verify, book
 ├── config/                     # Default magi Lua configuration (init.lua, tools.lua)
