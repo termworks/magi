@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.2] - 2026-12-09
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Add .muros.lua for cache pinning
+
 ## [0.9.1] - 2026-12-09
 
 ### <!-- 0 -->⛰️  Features
