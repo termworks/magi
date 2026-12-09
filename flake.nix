@@ -313,7 +313,12 @@
         };
 
         checks = {
-          inherit nerv;
+          inherit
+            magi
+            casper
+            melchior
+            balthasar
+            ;
         };
 
         devShells.default = pkgs.mkShell {

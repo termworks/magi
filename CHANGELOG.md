@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.9.1] - 2026-12-09
+
+### <!-- 0 -->⛰️  Features
+
+- Add asciinema recording and embed
+
+### <!-- 3 -->📚 Documentation
+
+- Embed animated demo gif
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Expose all four heads in checks
+- Cleanup
+
 ## [0.9.0] - 2026-12-08
 
 ### <!-- 0 -->⛰️  Features
