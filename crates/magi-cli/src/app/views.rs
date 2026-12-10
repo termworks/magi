@@ -343,15 +343,16 @@ impl App {
     }
 
     /// Take an answer about a model if one has come, and redraw its card if it is open.
-    pub fn poll_details(&mut self) {
+    pub fn poll_details(&mut self) -> bool {
         let Some(answer) = self.details_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
-            return;
+            return false;
         };
         self.details = Some(answer);
         self.details_rx = None;
         if self.pane_titled("model") {
             self.show_model();
         }
+        true
     }
 
     /// Open how the last request was laid out: the budget, what went whole and what did not, why.

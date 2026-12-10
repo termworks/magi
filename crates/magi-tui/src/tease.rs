@@ -117,6 +117,12 @@ impl Tease {
         &self.shown
     }
 
+    /// True while a placeholder edit script is actively stepping.
+    #[must_use]
+    pub fn is_animating(&self) -> bool {
+        !self.script.is_empty()
+    }
+
     /// What to draw this frame.
     #[must_use]
     pub fn saying(&self) -> Saying<'_> {

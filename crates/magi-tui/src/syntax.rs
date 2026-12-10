@@ -7,13 +7,17 @@ use ratatui::style::{Color, Style};
 use ratatui::text::Span;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
-use syntect::easy::HighlightLines;
-use syntect::highlighting::{Color as Ink, StyleModifier, Theme, ThemeItem, ThemeSettings};
-use syntect::parsing::SyntaxSet;
+use syntect::highlighting::{
+    Color as Ink, HighlightIterator, HighlightState, Highlighter, StyleModifier, Theme, ThemeItem,
+    ThemeSettings,
+};
+use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 
-/// How many highlighted blocks are remembered. The transcript is drawn every frame, and a block
-/// that has not changed need not be parsed again.
+/// Maximum completed blocks retained in the exact-match cache.
 const KEPT: usize = 256;
+
+/// Maximum recent streaming blocks retained with per-line parser checkpoints.
+const STREAM_KEPT: usize = 12;
 
 /// Each line of a block as the colour and text of its pieces.
 pub(crate) type Pieces = Vec<Vec<(Color, String)>>;
@@ -105,37 +109,136 @@ pub fn block(language: &str, lines: &[String], base: Style) -> Vec<Vec<Span<'sta
         .collect()
 }
 
-/// The coloured pieces of each line, remembered by language and text. A block is highlighted as a
-/// whole so what spans lines — a block comment, a long string — stays coloured. `None` for a
-/// language syntect does not know.
-pub(crate) fn pieces(language: &str, lines: &[String]) -> Option<Pieces> {
-    let token = language.split_whitespace().next()?;
-    let syntax = syntaxes().find_syntax_by_token(token)?;
-    let key = (token.to_owned(), lines.join("\n"));
-    let mut held = remembered().lock().ok()?;
-    if let Some(done) = held.get(&key) {
-        return Some(done.clone());
-    }
-    let mut highlighter = HighlightLines::new(syntax, theme());
-    let mut done = Vec::with_capacity(lines.len());
-    for line in lines {
+struct Streamed {
+    token: String,
+    lines: Vec<String>,
+    states: Vec<(ParseState, HighlightState)>,
+    pieces: Pieces,
+}
+
+fn streamed() -> &'static Mutex<Vec<Streamed>> {
+    static STREAM: OnceLock<Mutex<Vec<Streamed>>> = OnceLock::new();
+    STREAM.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn highlight_tail(
+    lines: &[String],
+    prefix: usize,
+    mut parse: ParseState,
+    mut state: HighlightState,
+    pieces: &mut Pieces,
+    states: &mut Vec<(ParseState, HighlightState)>,
+) -> Option<()> {
+    let highlighter = Highlighter::new(theme());
+    pieces.truncate(prefix);
+    states.truncate(prefix);
+    for line in lines.get(prefix..).unwrap_or_default() {
         let ended = format!("{line}\n");
-        let ranges = highlighter.highlight_line(&ended, syntaxes()).ok()?;
-        done.push(
-            ranges
-                .into_iter()
+        let ops = parse.parse_line(&ended, syntaxes()).ok()?;
+        let row: Vec<(Color, String)> =
+            HighlightIterator::new(&mut state, &ops, &ended, &highlighter)
                 .filter_map(|(style, text)| {
                     let text = text.trim_end_matches('\n');
                     let Ink { r, g, b, .. } = style.foreground;
                     (!text.is_empty()).then(|| (Color::Rgb(r, g, b), text.to_owned()))
                 })
-                .collect(),
-        );
+                .collect();
+        pieces.push(row);
+        states.push((parse.clone(), state.clone()));
     }
-    if held.len() >= KEPT {
-        held.clear();
+    Some(())
+}
+
+/// The coloured pieces of each line, remembered by language and text. Reuses per-line parser
+/// checkpoints when a block shares a prefix with a recently highlighted block.
+pub(crate) fn pieces(language: &str, lines: &[String]) -> Option<Pieces> {
+    let token = language.split_whitespace().next()?;
+    let syntax = syntaxes().find_syntax_by_token(token)?;
+
+    if let Ok(mut recent) = streamed().lock()
+        && let Some((idx, prefix)) = recent
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.token == token && lines.len() >= item.lines.len())
+            .filter_map(|(idx, item)| {
+                let common = item
+                    .lines
+                    .iter()
+                    .zip(lines.iter())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let growing = common >= item.lines.len().saturating_sub(1);
+                (growing && (common > 0 || (item.lines.is_empty() && lines.is_empty())))
+                    .then_some((idx, common))
+            })
+            .max_by_key(|(_, common)| *common)
+    {
+        let mut item = recent.remove(idx);
+        if prefix == lines.len() && item.lines.len() == lines.len() {
+            let out = item.pieces.clone();
+            recent.push(item);
+            return Some(out);
+        }
+        let (parse, state) = prefix
+            .checked_sub(1)
+            .and_then(|at| item.states.get(at))
+            .cloned()
+            .unwrap_or_else(|| {
+                (
+                    ParseState::new(syntax),
+                    HighlightState::new(&Highlighter::new(theme()), ScopeStack::new()),
+                )
+            });
+        highlight_tail(
+            lines,
+            prefix,
+            parse,
+            state,
+            &mut item.pieces,
+            &mut item.states,
+        )?;
+        item.lines = lines.to_vec();
+        let out = item.pieces.clone();
+        recent.push(item);
+        return Some(out);
     }
-    held.insert(key, done.clone());
+
+    let key = (token.to_owned(), lines.join("\n"));
+    let held = remembered().lock().ok()?;
+    if let Some(done) = held.get(&key) {
+        return Some(done.clone());
+    }
+    drop(held);
+
+    let mut done = Vec::with_capacity(lines.len());
+    let mut states = Vec::with_capacity(lines.len());
+    highlight_tail(
+        lines,
+        0,
+        ParseState::new(syntax),
+        HighlightState::new(&Highlighter::new(theme()), ScopeStack::new()),
+        &mut done,
+        &mut states,
+    )?;
+
+    if let Ok(mut recent) = streamed().lock() {
+        if recent.len() >= STREAM_KEPT {
+            recent.remove(0);
+        }
+        recent.push(Streamed {
+            token: token.to_owned(),
+            lines: lines.to_vec(),
+            states,
+            pieces: done.clone(),
+        });
+    }
+
+    if let Ok(mut held) = remembered().lock() {
+        if held.len() >= KEPT {
+            held.clear();
+        }
+        held.insert(key, done.clone());
+    }
     Some(done)
 }
 
@@ -193,5 +296,17 @@ mod tests {
             .map(|line| line.iter().map(|s| s.content.as_ref()).collect())
             .collect();
         assert_eq!(drawn, lines(text));
+    }
+
+    #[test]
+    fn incremental_streaming_matches_full_highlight() {
+        let full = "/* block\n   comment */\nfn main() {\n    let x = \"hi\";\n}";
+        let expected = painted("rust", full);
+        let mut streamed = String::new();
+        for ch in full.chars() {
+            streamed.push(ch);
+            let _ = painted("rust", &streamed);
+        }
+        assert_eq!(painted("rust", &streamed), expected);
     }
 }

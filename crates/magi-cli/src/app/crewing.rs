@@ -53,7 +53,7 @@ impl App {
         self.close_login();
         self.attached = them;
         self.cursor = Cursor::ZERO;
-        self.entries.clear();
+        self.clear_entries();
         self.timeline = magi_tui::trace::Trace::new();
         self.scrollback = magi_tui::scrollback::Scrollback::new();
         self.overlay = None;

@@ -21,10 +21,17 @@ pub fn stand_in(c: char) -> Option<char> {
     }
 }
 
+/// Returns true when every byte is printable ASCII, tab, or newline.
+#[inline]
+fn is_plain_ascii(text: &str) -> bool {
+    text.bytes()
+        .all(|b| (0x20..0x7f).contains(&b) || b == b'\t' || b == b'\n')
+}
+
 /// `text` with every character that would instruct the terminal replaced by its stand-in.
 #[must_use]
 pub fn visible(text: &str) -> Cow<'_, str> {
-    if !text.chars().any(|c| stand_in(c).is_some()) {
+    if is_plain_ascii(text) || !text.chars().any(|c| stand_in(c).is_some()) {
         return Cow::Borrowed(text);
     }
     Cow::Owned(text.chars().map(|c| stand_in(c).unwrap_or(c)).collect())
@@ -34,8 +41,12 @@ pub fn visible(text: &str) -> Cow<'_, str> {
 /// written to the terminal.
 pub fn scrub(buffer: &mut ratatui::buffer::Buffer) {
     for cell in &mut buffer.content {
-        if cell.symbol().chars().any(|c| stand_in(c).is_some()) {
-            let shown = visible(cell.symbol()).into_owned();
+        let sym = cell.symbol();
+        if is_plain_ascii(sym) {
+            continue;
+        }
+        if sym.chars().any(|c| stand_in(c).is_some()) {
+            let shown = visible(sym).into_owned();
             cell.set_symbol(&shown);
         }
     }
@@ -45,6 +56,9 @@ pub fn scrub(buffer: &mut ratatui::buffer::Buffer) {
 pub fn scrub_lines(lines: &mut [ratatui::text::Line<'_>]) {
     for line in lines {
         for span in &mut line.spans {
+            if is_plain_ascii(&span.content) {
+                continue;
+            }
             if span.content.chars().any(|c| stand_in(c).is_some()) {
                 span.content = Cow::Owned(visible(&span.content).into_owned());
             }

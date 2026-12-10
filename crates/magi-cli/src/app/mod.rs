@@ -9,6 +9,8 @@ use magi_tui::scrollback::Scrollback;
 /// Everything the UI knows.
 pub struct App {
     entries: Vec<Entry>,
+    entry_revs: Vec<u64>,
+    next_rev: u64,
     /// Highest cursor seen, so a reconnect resumes rather than replays.
     cursor: Cursor,
     status: AgentStatus,
@@ -177,6 +179,8 @@ impl App {
             login: login::Login::default(),
             timeline: magi_tui::trace::Trace::new(),
             entries: Vec::new(),
+            entry_revs: Vec::new(),
+            next_rev: 1,
             cursor: Cursor::ZERO,
             status: AgentStatus::Idle,
             editor: Editor::new(),
@@ -268,14 +272,40 @@ impl App {
     }
 
     /// Move the empty prompt on, and put it back to a fresh opener when it changes emptiness.
-    pub fn settle_prompt(&mut self) {
+    pub fn settle_prompt(&mut self) -> bool {
         let blank = self.editor.is_blank();
-        if blank != self.was_blank {
+        let changed = if blank != self.was_blank {
             self.tease.restart(opener());
+            true
         } else if blank {
-            self.tease.advance(magi_tui::glyph::placeholders());
-        }
+            self.tease.advance(magi_tui::glyph::placeholders())
+        } else {
+            false
+        };
         self.was_blank = blank;
+        changed
+    }
+
+    /// True while any sibling activity dot is still in its post-event flash window.
+    #[must_use]
+    pub fn is_stirring(&self) -> bool {
+        const WINDOW_SECS: f32 = 1.3;
+        self.stirred
+            .iter()
+            .flatten()
+            .any(|at| at.elapsed().as_secs_f32() < WINDOW_SECS)
+    }
+
+    /// True while any visual element requires continuous animation frames.
+    #[must_use]
+    pub fn needs_animation(&self) -> bool {
+        self.is_busy()
+            || self.is_stirring()
+            || self.flash.is_some()
+            || magi_tui::decrypt::progress().is_some()
+            || self.landing.progress().is_some()
+            || magi_tui::metric::flicker_odds() > 0
+            || self.tease.is_animating()
     }
 
     /// Advance both clocks by one frame.
@@ -317,7 +347,10 @@ impl App {
             HarnessEvent::ToolCallStarted { name, .. } => (false, memory(name), !memory(name)),
             HarnessEvent::ToolCallEnded { id, .. } => {
                 let remembered = self
-                    .tool_mut(id)
+                    .entries
+                    .iter()
+                    .rev()
+                    .find(|e| matches!(e, Entry::Tool { id: candidate, .. } if candidate == id))
                     .is_some_and(|entry| matches!(entry, Entry::Tool { name, .. } if memory(name)));
                 (false, true, !remembered)
             }
@@ -379,14 +412,26 @@ impl App {
     pub fn lay_out(&mut self, width: u16) {
         // A surface drawing in its own block shows there even while a question has the keyboard.
         let lives = running::lives(&self.surfaces, self.focus.as_ref());
-        self.stack.update(
-            &self.entries,
-            width,
-            self.detail,
-            &self.flipped,
-            &lives,
-            &self.folds,
-        );
+        if self.entry_revs.len() == self.entries.len() {
+            self.stack.update_rev(
+                &self.entries,
+                &self.entry_revs,
+                width,
+                self.detail,
+                &self.flipped,
+                &lives,
+                &self.folds,
+            );
+        } else {
+            self.stack.update(
+                &self.entries,
+                width,
+                self.detail,
+                &self.flipped,
+                &lives,
+                &self.folds,
+            );
+        }
         self.scrollback.set_len(self.stack.len());
     }
 
@@ -458,15 +503,42 @@ impl App {
         !matches!(self.status, AgentStatus::Idle)
     }
 
+    fn bump_rev(&mut self) -> u64 {
+        let rev = self.next_rev;
+        self.next_rev = self.next_rev.wrapping_add(1).max(1);
+        rev
+    }
+
+    pub(super) fn push_entry(&mut self, entry: Entry) {
+        let rev = self.bump_rev();
+        self.entries.push(entry);
+        self.entry_revs.push(rev);
+    }
+
+    pub(super) fn replace_entries(&mut self, entries: Vec<Entry>) {
+        self.entry_revs.clear();
+        self.entry_revs.reserve(entries.len());
+        for _ in 0..entries.len() {
+            let rev = self.bump_rev();
+            self.entry_revs.push(rev);
+        }
+        self.entries = entries;
+    }
+
+    pub(super) fn clear_entries(&mut self) {
+        self.entries.clear();
+        self.entry_revs.clear();
+    }
+
     /// Drop the transcript without touching the daemon: the journal is append-only and `/clear` only hides it.
     pub fn clear_view(&mut self) {
-        self.entries.clear();
+        self.clear_entries();
         self.folds.clear();
     }
 
     /// Append a local notice. Notices are UI-side only and never reach the journal.
     pub fn show_notice(&mut self, text: String) {
-        self.entries.push(Entry::Notice { text });
+        self.push_entry(Entry::Notice { text });
     }
 
     pub fn notice_after_attach(&mut self, text: String) {
@@ -509,17 +581,26 @@ impl App {
     }
 
     fn assistant_mut(&mut self, id: &MessageId) -> Option<&mut Entry> {
-        self.entries
-            .iter_mut()
-            .rev()
-            .find(|e| matches!(e, Entry::Assistant { id: candidate, .. } if candidate == id))
+        let idx = self.entries.iter().rposition(
+            |e| matches!(e, Entry::Assistant { id: candidate, .. } if candidate == id),
+        )?;
+        let rev = self.bump_rev();
+        if let Some(slot) = self.entry_revs.get_mut(idx) {
+            *slot = rev;
+        }
+        self.entries.get_mut(idx)
     }
 
     fn tool_mut(&mut self, id: &ToolCallId) -> Option<&mut Entry> {
-        self.entries
-            .iter_mut()
-            .rev()
-            .find(|e| matches!(e, Entry::Tool { id: candidate, .. } if candidate == id))
+        let idx = self
+            .entries
+            .iter()
+            .rposition(|e| matches!(e, Entry::Tool { id: candidate, .. } if candidate == id))?;
+        let rev = self.bump_rev();
+        if let Some(slot) = self.entry_revs.get_mut(idx) {
+            *slot = rev;
+        }
+        self.entries.get_mut(idx)
     }
 }
 

@@ -455,3 +455,46 @@ fn a_frame_wider_than_the_block_is_cut_at_its_edge() {
         text(&stack)
     );
 }
+
+#[test]
+fn revision_updates_skip_unchanged_slots_and_redraw_bumped_entries() {
+    let mut entries = vec![user("one"), answer("tw"), call("t1")];
+    let mut revs = vec![1, 2, 3];
+    let mut stack = Stack::new();
+    stack.update_rev(
+        &entries,
+        &revs,
+        40,
+        Detail::Preview,
+        &BTreeSet::new(),
+        &[],
+        &BTreeSet::new(),
+    );
+    assert_eq!(stack.drawn(), 3);
+    assert_eq!(stack.call(2), Some(&ToolCallId::new("t1")));
+
+    stack.update_rev(
+        &entries,
+        &revs,
+        40,
+        Detail::Preview,
+        &BTreeSet::new(),
+        &[],
+        &BTreeSet::new(),
+    );
+    assert_eq!(stack.drawn(), 0);
+
+    entries[1] = answer("two, updated");
+    revs[1] = 4;
+    stack.update_rev(
+        &entries,
+        &revs,
+        40,
+        Detail::Preview,
+        &BTreeSet::new(),
+        &[],
+        &BTreeSet::new(),
+    );
+    assert_eq!(stack.drawn(), 1);
+    assert!(text(&stack).join("\n").contains("two, updated"));
+}

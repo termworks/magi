@@ -65,15 +65,16 @@ impl App {
     }
 
     /// Take that answer if it has come, and redraw casper's float if it is open.
-    pub fn poll_tools(&mut self) {
+    pub fn poll_tools(&mut self) -> bool {
         let Some(found) = self.tools_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
-            return;
+            return false;
         };
         self.tools = Some(found);
         self.tools_rx = None;
         if let Some(tab) = self.pane_tab(TOOLING) {
             self.show_tooling(tab);
         }
+        true
     }
 
     /// Which tab of `title`'s float is showing, when it is the one open.

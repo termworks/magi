@@ -19,6 +19,10 @@ const MOUSE_ON: &str = "\x1b[?1002h\x1b[?1003h\x1b[?1006h";
 /// Given back on the way in as well as out, because a run killed before teardown leaves modes set.
 const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 
+/// Synchronized output markers (DEC mode 2026).
+const SYNC_BEGIN: &str = "\x1b[?2026h";
+const SYNC_END: &str = "\x1b[?2026l";
+
 /// A terminal in raw mode, restored on drop.
 pub struct Session {
     pub terminal: Terminal<CrosstermBackend<Stdout>>,
@@ -54,6 +58,23 @@ impl Session {
             },
         )?;
         Ok(Self { terminal, enhanced })
+    }
+
+    /// Render one frame wrapped in DEC 2026 synchronized output markers.
+    pub fn draw(
+        &mut self,
+        render: impl FnOnce(&mut ratatui::Frame<'_>),
+    ) -> io::Result<ratatui::CompletedFrame<'_>> {
+        let mut out = io::stdout();
+        let _ = out.write_all(SYNC_BEGIN.as_bytes());
+        let drawn = self.terminal.draw(render);
+        let end = out
+            .write_all(SYNC_END.as_bytes())
+            .and_then(|()| out.flush());
+        match (drawn, end) {
+            (Ok(frame), Ok(())) => Ok(frame),
+            (Err(err), _) | (Ok(_), Err(err)) => Err(err),
+        }
     }
 }
 
@@ -105,7 +126,7 @@ static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(
 /// Every keyboard flag still pushed, the mouse, the cursor, the screen and bracketed paste, as a
 /// shell expects them back.
 fn given_back(out: &mut impl Write) -> io::Result<()> {
-    write!(out, "\x1b[<99u{MOUSE_OFF}")?;
+    write!(out, "{SYNC_END}\x1b[<99u{MOUSE_OFF}")?;
     queue!(
         out,
         crossterm::cursor::SetCursorStyle::DefaultUserShape,
@@ -176,6 +197,7 @@ mod restoring {
         super::given_back(&mut out).expect("written");
         let said = String::from_utf8_lossy(&out);
         for undone in [
+            "\x1b[?2026l",
             "\x1b[<99u",
             "\x1b[?1003l",
             "\x1b[?1006l",

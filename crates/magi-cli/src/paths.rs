@@ -5,7 +5,12 @@
 mod ignoring;
 
 use ignoring::Ignores;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const CACHE_TTL: Duration = Duration::from_secs(5);
 
 /// How deep to walk. The popup shows eight rows; a deep tree costs a keystroke's latency for
 /// candidates nobody scrolls to.
@@ -32,6 +37,66 @@ pub fn list(root: &Path, query: &str) -> Vec<String> {
     walk(root, &base, 0, &mut ignores, &mut out);
     out.sort();
     out
+}
+
+type CachedEntries = HashMap<String, (Instant, Vec<String>)>;
+
+/// Cached directory listings for `@` completion.
+#[derive(Clone)]
+pub struct Cache {
+    root: PathBuf,
+    entries: Arc<Mutex<CachedEntries>>,
+}
+
+impl Cache {
+    #[must_use]
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            entries: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Populates the root listing in the cache.
+    pub fn warm(&self) {
+        let found = list(&self.root, "");
+        if let Ok(mut map) = self.entries.lock() {
+            map.insert(String::new(), (Instant::now(), found));
+        }
+    }
+
+    /// Returns candidates for `query`, serving cached results within `CACHE_TTL`.
+    #[must_use]
+    pub fn list(&self, query: &str) -> Vec<String> {
+        let prefix = query.rfind('/').map_or("", |i| &query[..=i]);
+        let now = Instant::now();
+        if let Ok(map) = self.entries.lock() {
+            if let Some((at, items)) = map.get(prefix)
+                && now.duration_since(*at) < CACHE_TTL
+            {
+                return items.clone();
+            }
+            if !prefix.is_empty()
+                && let Some((at, root_items)) = map.get("")
+                && now.duration_since(*at) < CACHE_TTL
+                && root_items.len() < MAX_ENTRIES
+            {
+                return root_items
+                    .iter()
+                    .filter(|p| p.starts_with(prefix))
+                    .cloned()
+                    .collect();
+            }
+        }
+        let found = list(&self.root, query);
+        if let Ok(mut map) = self.entries.lock() {
+            if map.len() >= 16 {
+                map.clear();
+            }
+            map.insert(prefix.to_owned(), (now, found.clone()));
+        }
+        found
+    }
 }
 
 /// Walk one directory, and its children while there is room and depth left.

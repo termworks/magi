@@ -82,7 +82,7 @@ impl App {
                 }
                 self.choices = choices;
                 let empty = entries.is_empty();
-                self.entries = entries;
+                self.replace_entries(entries);
                 self.folds.clear();
                 // Turns from before this screen are counted under the model it found running.
                 if let Some(model) = self.model.as_ref().map(|m| m.name.clone()) {
@@ -118,7 +118,7 @@ impl App {
                 workflow,
                 ..
             } => {
-                self.entries.push(Entry::Workflow {
+                self.push_entry(Entry::Workflow {
                     id,
                     text,
                     images,
@@ -131,7 +131,7 @@ impl App {
             } => {
                 // No aside. It is context for the model and the transcript never shows it, so
                 // there is nothing here for one to be.
-                self.entries.push(Entry::User {
+                self.push_entry(Entry::User {
                     images,
                     id,
                     text,
@@ -149,7 +149,7 @@ impl App {
                 text,
                 ..
             } => {
-                self.entries.push(Entry::From {
+                self.push_entry(Entry::From {
                     who,
                     kin,
                     sort,
@@ -174,7 +174,7 @@ impl App {
                     *stop_reason = None;
                     *error = None;
                 } else {
-                    self.entries.push(Entry::Assistant {
+                    self.push_entry(Entry::Assistant {
                         id,
                         text: String::new(),
                         thinking: String::new(),
@@ -312,7 +312,7 @@ impl App {
             // is sent from here -- which is every empty session.
             HarnessEvent::Branched { id, keeps, .. } => {
                 if self.started() {
-                    self.entries.push(Entry::Branch { id, keeps });
+                    self.push_entry(Entry::Branch { id, keeps });
                 }
             }
             // How the request just sent was built, for the model's card and the `:context` view.
@@ -351,13 +351,13 @@ impl App {
                 summary,
                 replaces,
                 ..
-            } => self.entries.push(Entry::Compaction {
+            } => self.push_entry(Entry::Compaction {
                 id,
                 summary,
                 replaces,
             }),
             HarnessEvent::ToolCallStarted { id, name, args, .. } => {
-                self.entries.push(Entry::Tool {
+                self.push_entry(Entry::Tool {
                     id,
                     name,
                     args,
@@ -372,7 +372,7 @@ impl App {
             }
             HarnessEvent::StatusChanged { status, .. } => self.set_status(status),
             HarnessEvent::Error { class, message, .. } => {
-                self.entries.push(Entry::Assistant {
+                self.push_entry(Entry::Assistant {
                     id: MessageId::new("error"),
                     text: String::new(),
                     thinking: String::new(),

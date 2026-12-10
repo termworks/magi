@@ -78,18 +78,26 @@ pub async fn run(
         app.named = project.to_owned();
     }
     app.editor = magi_tui::Editor::with_history(crate::history::load());
-    if let Some(loaded) = &loaded {
-        // The snapshot carries only whether there is a model; the answer needs the catalog.
-        let catalog = crate::config::catalog_with_profile(
-            loaded,
-            magi_host::broker::cards(&crate::config::mind(loaded)).await,
-            launch.profile.as_deref(),
-        )
-        .unwrap_or_else(|_| magi_host::catalog::Catalog::empty());
-        if crate::config::backend(&catalog).is_none() {
-            app.no_model = Some(magi_host::no_model(&catalog));
-        }
-    }
+    // Resolve catalog readiness off the startup path so the alternate screen opens immediately.
+    let (no_model_tx, mut no_model_rx) = tokio::sync::oneshot::channel::<Option<String>>();
+    let profile = launch.profile.clone();
+    tokio::spawn(async move {
+        let answer = if let Some(loaded) = loaded {
+            let catalog = crate::config::catalog_with_profile(
+                &loaded,
+                magi_host::broker::cards(&crate::config::mind(&loaded)).await,
+                profile.as_deref(),
+            )
+            .unwrap_or_else(|_| magi_host::catalog::Catalog::empty());
+            crate::config::backend(&catalog)
+                .is_none()
+                .then(|| magi_host::no_model(&catalog))
+        } else {
+            None
+        };
+        let _ = no_model_tx.send(answer);
+    });
+    let mut no_model_pending = true;
     // A session holds the tool set it was built with, and one open across a config edit reports a
     // new tool as unregistered — which reads as a broken tool rather than a stale session.
     let edited = crate::config::edited_since_start(socket);
@@ -107,7 +115,10 @@ pub async fn run(
     // From here, not from the start of `main`: there is no screen until the alternate one is open.
     magi_tui::decrypt::begin();
     let mut terminal_events = EventStream::new();
-    let mut ticker = tokio::time::interval(Duration::from_millis(magi_tui::metric::frame_ms()));
+    let mut anim_tick = tokio::time::interval(Duration::from_millis(magi_tui::metric::frame_ms()));
+    anim_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut idle_tick = tokio::time::interval(Duration::from_millis(500));
+    idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut agent_details = monitoring::Poller::new();
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
 
@@ -152,9 +163,14 @@ pub async fn run(
     let mut held: Vec<UiCommand> = Vec::new();
     let seat = crate::config::seat();
 
+    let path_cache = std::env::current_dir().ok().map(crate::paths::Cache::new);
+    if let Some(cache) = path_cache.clone() {
+        tokio::task::spawn_blocking(move || cache.warm());
+    }
     let list_paths = |query: &str| {
-        std::env::current_dir()
-            .map(|cwd| crate::paths::list(&cwd, query))
+        path_cache
+            .as_ref()
+            .map(|cache| cache.list(query))
             .unwrap_or_default()
     };
 
@@ -173,30 +189,24 @@ pub async fn run(
     }
 
     let mut dirty = true;
-    // A surface reading a hold needs releases on keys that produce text, and asking for those
-    // globally stops `:` opening the command line — so the layer goes on only while one has it.
+    let mut size = terminal_size();
+    let mut last_draw = std::time::Instant::now();
+    let mut stream_flush: Option<tokio::time::Instant> = None;
     let mut keys_held = false;
-    // Two escapes in a row take the screen back, so `esc` itself stays a key the tenant can read.
     let mut escaped = false;
-    // Insert mode is a bar and normal mode a block, the one cue that says which mode you are in.
     let mut shown = magi_tui::vim::Mode::Insert;
-    // Set by a mouse release, acted on after the next draw: the text is read back out of the frame.
     let mut copied: Option<magi_tui::select::Selection> = None;
-    // A turn ending is the edge that answers an arrival, and neither side of the pipe can see it.
     let mut was_busy = false;
-    // Compared rather than sent every frame, so a redraw per keystroke is not a command per keystroke.
     let mut told_room = None;
     let mut told_float: Option<(u16, u16)> = None;
     let mut told_block: Option<(u16, u16)> = None;
     let exit;
     loop {
-        // Read each pass rather than tracked here: the connection lives in another task.
         let attached_now = attached.load(Ordering::Relaxed);
         if attached_now != app.connected {
             app.connected = attached_now;
             dirty = true;
         }
-        // Compared each pass because a surface can end several ways, all of which free the keyboard.
         let holding_now = app.holding().is_some();
         if holding_now != keys_held {
             crate::terminal::hold_keys(holding_now);
@@ -206,12 +216,14 @@ pub async fn run(
         if dirty {
             let _ = session.terminal.autoresize();
             let mut room = told_room.unwrap_or_default();
-            let drawn = session.terminal.draw(|frame| {
+            let drawn = session.draw(|frame| {
                 let footer = footer_data(&app);
                 app.queued = command_tx.max_capacity() - command_tx.capacity();
                 room = ui::draw(frame, &mut app, &footer);
             })?;
-            // Measured in the draw, told after it: the session has no terminal.
+            size = (drawn.area.width, drawn.area.height);
+            last_draw = std::time::Instant::now();
+            stream_flush = None;
             if told_room != Some(room) {
                 told_room = Some(room);
                 direct(
@@ -219,33 +231,27 @@ pub async fn run(
                     &command_tx,
                     UiCommand::Sized {
                         rows: Some(room),
-                        cols: inner(),
+                        cols: inner_of(size.0),
                         holds: crate::terminal::reports_holds(),
                     },
                 )
                 .await;
             }
-            // And the float's inside, which a surface asking for the float is given whole.
-            let (rows, cols) = float_room();
+            let (rows, cols) = float_room(size);
             if told_float != Some((rows, cols)) {
                 told_float = Some((rows, cols));
                 direct(&mut app, &command_tx, UiCommand::FloatSized { rows, cols }).await;
             }
-            // And a block's inside, the most a surface drawn in its own call's block is given.
-            let (rows, cols) = block_room();
+            let (rows, cols) = block_room(size);
             if told_block != Some((rows, cols)) {
                 told_block = Some((rows, cols));
                 direct(&mut app, &command_tx, UiCommand::BlockSized { rows, cols }).await;
             }
-            // Read out of the frame that was just drawn, which is what `draw` hands back. Not
-            // `current_buffer_mut`: ratatui ends every draw with `swap_buffers`, which resets the
-            // one it is about to make current, so the text taken from it is always empty.
             let copy = copied
                 .take()
                 .map(|sel| magi_tui::select::text(drawn.buffer, sel, drawn.area))
                 .filter(|text| !text.is_empty());
             dirty = false;
-            // Only when it has changed: the shape is the terminal's own cursor and outlives a redraw.
             if shown != app.modal.mode {
                 shown = app.modal.mode;
                 let _ = crossterm::execute!(std::io::stdout(), crate::terminal::shape(shown));
@@ -265,403 +271,454 @@ pub async fn run(
                 exit = Exit::Detached;
                 break;
             }
+            res = &mut no_model_rx, if no_model_pending => {
+                no_model_pending = false;
+                if let Ok(Some(said)) = res {
+                    app.no_model = Some(said);
+                }
+            }
+            _ = async {
+                match stream_flush {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                stream_flush = None;
+                dirty = true;
+            }
             Some((info, peers)) = meta_rx.recv() => {
+                let mut changed = false;
                 if app.attached.is_none() {
-                    app.named = info
+                    let next_name = info
                         .named
                         .clone()
                         .filter(|n| !n.is_empty())
                         .unwrap_or_else(|| info.project.clone());
+                    if app.named != next_name {
+                        app.named = next_name;
+                        changed = true;
+                    }
                 }
-                app.siblings = [
+                let next_siblings = [
                     info.siblings[0],
                     info.siblings[1],
                     casper_up.load(Ordering::Relaxed),
                 ];
-                if !info.commands.is_empty() {
-                    app.commands = info.commands;
+                if app.siblings != next_siblings {
+                    app.siblings = next_siblings;
+                    changed = true;
                 }
-                app.reachable = peers;
-                dirty = true;
+                if !info.commands.is_empty() && app.commands != info.commands {
+                    app.commands = info.commands;
+                    changed = true;
+                }
+                if app.reachable != peers {
+                    app.reachable = peers;
+                    changed = true;
+                }
+                if changed {
+                    dirty = true;
+                }
             }
             Some(event) = event_rx.recv() => {
-                app.apply(event);
-                dirty = true;
+                let only_deltas = batch::drain_harness(event, &mut event_rx, &mut app);
+                if !only_deltas || last_draw.elapsed() >= Duration::from_millis(16) {
+                    dirty = true;
+                    stream_flush = None;
+                } else if stream_flush.is_none() {
+                    stream_flush = Some(tokio::time::Instant::now() + Duration::from_millis(16));
+                }
             }
-            Some(Ok(event)) = terminal_events.next() => {
-                match event {
-                    // Every kind of key event: with the Kitty protocol a held key arrives as `Repeat`.
-                    Event::Key(key) => {
-                        if let Some(command) = app.login_key(key) {
-                            if let Some(command) = command { direct(&mut app, &command_tx, command).await; }
-                            dirty = true;
-                            continue;
-                        }
-                        // Whatever the box was writing to itself, it stops and starts its wait over.
-                        app.tease.interrupt();
-                        // How magi learns the protocol is live; the startup probe was only a guess.
-                        if matches!(
-                            key.kind,
-                            crossterm::event::KeyEventKind::Repeat
-                                | crossterm::event::KeyEventKind::Release
-                        ) && crate::terminal::noticed_hold()
-                        {
-                            direct(
-                                &mut app,
-                                &command_tx,
-                                UiCommand::Sized {
-                                    rows: None,
-                                    cols: inner(),
-                                    holds: true,
-                                },
-                            )
-                            .await;
-                        }
-                        // A surface has the keyboard while it has the rows, forwarded by name and
-                        // never interpreted. Escape twice takes the screen back: a single one is
-                        // forwarded, because a tenant can hold a pty where `esc` is the program's.
-                        if let Some(held) = app.holding().filter(|_| !app.pane_titled("login")) {
-                            let (id, detach) = (held.id.clone(), held.detach);
-                            // magi's own, never the tenant's: ctrl+c ends it, ctrl+d goes nowhere.
-                            let ctrl = key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL);
-                            if ctrl && matches!(key.code, crossterm::event::KeyCode::Char('c' | 'd'))
-                            {
-                                if key.code == crossterm::event::KeyCode::Char('c')
-                                    && key.kind == crossterm::event::KeyEventKind::Press
-                                {
-                                    app.unsurfaced(&id);
-                                    escaped = false;
-                                    direct(&mut app, &command_tx, UiCommand::Unsurface { id })
-                                        .await;
-                                }
+            Some(Ok(first)) = terminal_events.next() => {
+                let mut leave = None;
+                for event in batch::drain_terminal(first, &mut terminal_events) {
+                    match event {
+                        Event::Key(key) => {
+                            if let Some(command) = app.login_key(key) {
+                                if let Some(command) = command { direct(&mut app, &command_tx, command).await; }
+                                dirty = true;
                                 continue;
                             }
-                            if key.kind != crossterm::event::KeyEventKind::Release {
-                                if key.code == crossterm::event::KeyCode::Esc {
-                                    // Ended at the session too, or its program runs on unseen.
-                                    if escaped {
-                                        // One that runs on keeps running; the prompt gets the keys.
-                                        if detach {
-                                            app.let_go();
-                                            escaped = false;
-                                            continue;
-                                        }
-                                        app.unsurfaced(&id);
-                                        escaped = false;
-                                        direct(&mut app, &command_tx, UiCommand::Unsurface { id })
-                                            .await;
-                                        continue;
-                                    }
-                                    escaped = true;
-                                } else {
-                                    escaped = false;
-                                }
-                            }
-                            if let Some(named) = crate::keying::named(key) {
-                                // A list stepping two rows for one press is a release read as a
-                                // press, or the same press twice — bugs in different programs.
-                                debug_log(format_args!(
-                                    "surface key {named} {:?}",
-                                    crate::keying::held(key)
-                                ));
+                            app.tease.interrupt();
+                            if matches!(
+                                key.kind,
+                                crossterm::event::KeyEventKind::Repeat
+                                    | crossterm::event::KeyEventKind::Release
+                            ) && crate::terminal::noticed_hold()
+                            {
                                 direct(
                                     &mut app,
                                     &command_tx,
-                                    UiCommand::Keyed {
-                                        id,
-                                        key: named,
-                                        state: crate::keying::held(key),
+                                    UiCommand::Sized {
+                                        rows: None,
+                                        cols: inner_of(size.0),
+                                        holds: true,
                                     },
                                 )
                                 .await;
                             }
-                            continue;
-                        }
-                        // A repeat it has: with the protocol on, holding backspace arrives as repeats.
-                        if key.kind == crossterm::event::KeyEventKind::Release {
-                            continue;
-                        }
-                        // `:trace` and `:cost` are modal for the keyboard, which is wrong when a turn
-                        // has stopped: the picker would be underneath and Enter would never arrive.
-                        if app.questioned() && !app.pane_titled("login") {
-                            app.pane = None;
-                        }
-                        let busy = app.is_busy();
-                        let page = magi_tui::pane::Pane::page(ratatui::layout::Rect {
-                            x: 0,
-                            y: 0,
-                            width: terminal_size().0,
-                            height: terminal_size().1,
-                        });
-                        let action = keys::handle(
-                            key,
-                            &mut app.editor,
-                            &mut app.overlay,
-                            &mut app.pane,
-                            page,
-                            busy,
-                            &mut app.modal,
-                        );
-                        // Noted before the match consumes it; the rule lives in `keys::recomputes`.
-                        let accepted = !keys::recomputes(&action);
-                        match action {
-                            Action::Forget(value) => {
-                                app.forget_row(&value);
-                                dirty = true;
-                            }
-                            Action::Submit(text) if app.view_only => {
-                                app.refuse_view_only();
-                                app.editor.insert_str(&text);
-                                dirty = true;
-                            }
-                            Action::Submit(text) => {
-                                crate::history::remember(&text);
-                                let briefed = crate::melchior::briefing(&app.mind, &text, project);
-                                let aside = if app.attached.is_none() {
-                                    seat.remind(briefed)
-                                } else {
-                                    briefed
-                                };
-                                direct(
-                                    &mut app,
-                                    &command_tx,
-                                    UiCommand::SubmitPrompt { text, aside, images: Vec::new() },
-                                )
-                                .await;
-                                dirty = true;
-                            }
-                            Action::Command(text) => {
-                                match run_command(&text, &mut app) {
-                                    Control::Detach => {
-                                        exit = Exit::Detached;
-                                        break;
-                                    }
-                                    Control::Stop => {
-                                        if app.view_only {
-                                            app.refuse_view_only();
-                                        } else {
-                                            let target = target_tx.borrow().clone();
-                                            let _ = magi_gateway::sessions::stop(&target).await;
-                                            exit = Exit::Stopped;
-                                            break;
-                                        }
-                                    }
-                                    Control::Quit => {
-                                        if app.view_only {
-                                            exit = Exit::Detached;
-                                            break;
-                                        }
-                                        let target = target_tx.borrow().clone();
-                                        let others = magi_gateway::sessions::probe(&target)
-                                            .await
-                                            .is_some_and(|i| i.approvers > 1);
-                                        if others {
-                                            exit = Exit::Detached;
-                                        } else {
-                                            let _ = magi_gateway::sessions::stop(&target).await;
-                                            exit = Exit::Stopped;
-                                        }
-                                        break;
-                                    }
-                                    Control::Send(command) => {
-                                        direct(&mut app, &command_tx, command).await;
-                                    }
-                                    Control::Continue => {}
-                                }
-                                dirty = true;
-                            }
-                            // Search is the next thing to be built; until it is, these move nothing.
-                            Action::Search | Action::Match { .. } => {}
-                            Action::Interrupt => {
-                                direct(&mut app, &command_tx, UiCommand::Interrupt).await;
-                                dirty = true;
-                            }
-                            // This replaces the lot — see `App::attach_to`, where the forgetting is.
-                            Action::Crew { forward } => {
-                                if walk(
-                                    &mut app,
-                                    forward,
-                                    socket,
-                                    &target_tx,
-                                    &command_tx,
-                                    &mut held,
-                                )
-                                .await
+                            if let Some(held) = app.holding().filter(|_| !app.pane_titled("login")) {
+                                let (id, detach) = (held.id.clone(), held.detach);
+                                let ctrl = key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL);
+                                if ctrl && matches!(key.code, crossterm::event::KeyCode::Char('c' | 'd'))
                                 {
-                                    dirty = true;
-                                }
-                            }
-                            Action::Tab { forward } => {
-                                if app.picking == Some(crate::app::Picking::Model) {
-                                    app.step_model_provider(forward);
-                                } else {
-                                    floating::step(&mut app, &command_tx, forward).await;
-                                }
-                                dirty = true;
-                            }
-                            Action::ToggleAll => {
-                                app.toggle_model_locked();
-                                dirty = true;
-                            }
-                            Action::Attach(id) if app.pane_titled("balthasar") => {
-                                floating::weigh(&mut app, &command_tx, &id).await;
-                                dirty = true;
-                            }
-                            Action::Attach(id) if app.pane_titled("running") => {
-                                app.pick_running(&id);
-                                dirty = true;
-                            }
-                            // On the model's card, Enter takes a setting and ←/→ step it.
-                            Action::Attach(id) if app.chooses() => {
-                                if let Some(command) = app.choose_on_pane(&id) {
-                                    direct(&mut app, &command_tx, command).await;
-                                }
-                                dirty = true;
-                            }
-                            Action::Fold { open }
-                                if app.pane_titled("model") || app.pane_titled("permission") =>
-                            {
-                                floating::fold(&mut app, &command_tx, open).await;
-                                dirty = true;
-                            }
-                            // Enter on an entry in the agents view: the same as a click on it.
-                            Action::Attach(id) => {
-                                if let Some(seat) = app.attach_id(&id) {
-                                    dial(&app, seat, socket, &target_tx, &command_tx, &mut held)
-                                        .await;
-                                }
-                                dirty = true;
-                            }
-                            Action::Fold { open } => {
-                                app.fold_agent(open);
-                                dirty = true;
-                            }
-                            Action::Chose(value) => {
-                                let Some(command) = app.chose(value) else {
-                                    dirty = true;
+                                    if key.code == crossterm::event::KeyCode::Char('c')
+                                        && key.kind == crossterm::event::KeyEventKind::Press
+                                    {
+                                        app.unsurfaced(&id);
+                                        escaped = false;
+                                        direct(&mut app, &command_tx, UiCommand::Unsurface { id })
+                                            .await;
+                                    }
                                     continue;
-                                };
-                                direct(&mut app, &command_tx, command).await;
-                                dirty = true;
-                            }
-                            // Leaving a question is an answer: closing one without a word left the
-                            // session blocked, which on screen is a hang.
-                            Action::Dismissed => {
-                                if let Some(crate::app::Picking::Permission { id, .. }) =
-                                    app.picking.take()
-                                {
+                                }
+                                if key.kind != crossterm::event::KeyEventKind::Release {
+                                    if key.code == crossterm::event::KeyCode::Esc {
+                                        if escaped {
+                                            if detach {
+                                                app.let_go();
+                                                escaped = false;
+                                                continue;
+                                            }
+                                            app.unsurfaced(&id);
+                                            escaped = false;
+                                            direct(&mut app, &command_tx, UiCommand::Unsurface { id })
+                                                .await;
+                                            continue;
+                                        }
+                                        escaped = true;
+                                    } else {
+                                        escaped = false;
+                                    }
+                                }
+                                if let Some(named) = crate::keying::named(key) {
+                                    debug_log(format_args!(
+                                        "surface key {named} {:?}",
+                                        crate::keying::held(key)
+                                    ));
                                     direct(
                                         &mut app,
                                         &command_tx,
-                                        UiCommand::Permit {
+                                        UiCommand::Keyed {
                                             id,
-                                            decision: magi_proto::permit::Decision::Deny,
+                                            key: named,
+                                            state: crate::keying::held(key),
                                         },
                                     )
                                     .await;
                                 }
-                                dirty = true;
+                                continue;
                             }
-                            Action::ToggleDetail => {
-                                // No notice: a view toggle did not happen in the conversation.
-                                app.toggle_detail();
-                                dirty = true;
+                            if key.kind == crossterm::event::KeyEventKind::Release {
+                                continue;
                             }
-                            Action::ExternalEdit => {
-                                external_edit(&mut session, &mut app)?;
-                                dirty = true;
+                            if app.questioned() && !app.pane_titled("login") {
+                                app.pane = None;
                             }
-                            Action::Scroll(motion) => {
-                                let rows = terminal_size().1;
-                                let view = rows.saturating_sub(ui::chrome_rows());
-                                match motion {
-                                    Scroll::PageUp => app.scrollback.page_up(view),
-                                    Scroll::PageDown => app.scrollback.page_down(view),
-                                    Scroll::Top => app.scrollback.to_top(),
-                                    Scroll::Bottom => app.scrollback.to_bottom(),
-                                    Scroll::LineUp => app.scrollback.scroll_up(3),
-                                    Scroll::LineDown => app.scrollback.scroll_down(3, view),
+                            let busy = app.is_busy();
+                            let page = magi_tui::pane::Pane::page(ratatui::layout::Rect {
+                                x: 0,
+                                y: 0,
+                                width: size.0,
+                                height: size.1,
+                            });
+                            let action = keys::handle(
+                                key,
+                                &mut app.editor,
+                                &mut app.overlay,
+                                &mut app.pane,
+                                page,
+                                busy,
+                                &mut app.modal,
+                            );
+                            let accepted = !keys::recomputes(&action);
+                            match action {
+                                Action::Forget(value) => {
+                                    app.forget_row(&value);
+                                    dirty = true;
                                 }
-                                dirty = true;
+                                Action::Submit(text) if app.view_only => {
+                                    app.refuse_view_only();
+                                    app.editor.insert_str(&text);
+                                    dirty = true;
+                                }
+                                Action::Submit(text) => {
+                                    let saved = text.clone();
+                                    tokio::task::spawn_blocking(move || crate::history::remember(&saved));
+                                    let briefed = if magi_tui::trigger::named(
+                                        &text,
+                                        magi_tui::trigger::Trigger::Instance,
+                                    )
+                                    .is_empty()
+                                    {
+                                        String::new()
+                                    } else {
+                                        let mind = app.mind.clone();
+                                        let prompt_text = text.clone();
+                                        let proj = project.to_owned();
+                                        tokio::task::spawn_blocking(move || {
+                                            crate::melchior::briefing(&mind, &prompt_text, &proj)
+                                        })
+                                        .await
+                                        .unwrap_or_default()
+                                    };
+                                    let aside = if app.attached.is_none() {
+                                        seat.remind(briefed)
+                                    } else {
+                                        briefed
+                                    };
+                                    direct(
+                                        &mut app,
+                                        &command_tx,
+                                        UiCommand::SubmitPrompt { text, aside, images: Vec::new() },
+                                    )
+                                    .await;
+                                    dirty = true;
+                                }
+                                Action::Command(text) => {
+                                    match run_command(&text, &mut app) {
+                                        Control::Detach => {
+                                            leave = Some(Exit::Detached);
+                                            break;
+                                        }
+                                        Control::Stop => {
+                                            if app.view_only {
+                                                app.refuse_view_only();
+                                            } else {
+                                                let target = target_tx.borrow().clone();
+                                                let _ = magi_gateway::sessions::stop(&target).await;
+                                                leave = Some(Exit::Stopped);
+                                                break;
+                                            }
+                                        }
+                                        Control::Quit => {
+                                            if app.view_only {
+                                                leave = Some(Exit::Detached);
+                                                break;
+                                            }
+                                            let target = target_tx.borrow().clone();
+                                            let others = magi_gateway::sessions::probe(&target)
+                                                .await
+                                                .is_some_and(|i| i.approvers > 1);
+                                            if others {
+                                                leave = Some(Exit::Detached);
+                                            } else {
+                                                let _ = magi_gateway::sessions::stop(&target).await;
+                                                leave = Some(Exit::Stopped);
+                                            }
+                                            break;
+                                        }
+                                        Control::Send(command) => {
+                                            direct(&mut app, &command_tx, command).await;
+                                        }
+                                        Control::Continue => {}
+                                    }
+                                    dirty = true;
+                                }
+                                Action::Search | Action::Match { .. } => {}
+                                Action::Interrupt => {
+                                    direct(&mut app, &command_tx, UiCommand::Interrupt).await;
+                                    dirty = true;
+                                }
+                                Action::Crew { forward } => {
+                                    if walk(
+                                        &mut app,
+                                        forward,
+                                        socket,
+                                        &target_tx,
+                                        &command_tx,
+                                        &mut held,
+                                    )
+                                    .await
+                                    {
+                                        dirty = true;
+                                    }
+                                }
+                                Action::Tab { forward } => {
+                                    if app.picking == Some(crate::app::Picking::Model) {
+                                        app.step_model_provider(forward);
+                                    } else {
+                                        floating::step(&mut app, &command_tx, forward).await;
+                                    }
+                                    dirty = true;
+                                }
+                                Action::ToggleAll => {
+                                    app.toggle_model_locked();
+                                    dirty = true;
+                                }
+                                Action::Attach(id) if app.pane_titled("balthasar") => {
+                                    floating::weigh(&mut app, &command_tx, &id).await;
+                                    dirty = true;
+                                }
+                                Action::Attach(id) if app.pane_titled("running") => {
+                                    app.pick_running(&id);
+                                    dirty = true;
+                                }
+                                Action::Attach(id) if app.chooses() => {
+                                    if let Some(command) = app.choose_on_pane(&id) {
+                                        direct(&mut app, &command_tx, command).await;
+                                    }
+                                    dirty = true;
+                                }
+                                Action::Fold { open }
+                                    if app.pane_titled("model") || app.pane_titled("permission") =>
+                                {
+                                    floating::fold(&mut app, &command_tx, open).await;
+                                    dirty = true;
+                                }
+                                Action::Attach(id) => {
+                                    if let Some(seat) = app.attach_id(&id) {
+                                        dial(&app, seat, socket, &target_tx, &command_tx, &mut held)
+                                            .await;
+                                    }
+                                    dirty = true;
+                                }
+                                Action::Fold { open } => {
+                                    app.fold_agent(open);
+                                    dirty = true;
+                                }
+                                Action::Chose(value) => {
+                                    let Some(command) = app.chose(value) else {
+                                        dirty = true;
+                                        continue;
+                                    };
+                                    direct(&mut app, &command_tx, command).await;
+                                    dirty = true;
+                                }
+                                Action::Dismissed => {
+                                    if let Some(crate::app::Picking::Permission { id, .. }) =
+                                        app.picking.take()
+                                    {
+                                        direct(
+                                            &mut app,
+                                            &command_tx,
+                                            UiCommand::Permit {
+                                                id,
+                                                decision: magi_proto::permit::Decision::Deny,
+                                            },
+                                        )
+                                        .await;
+                                    }
+                                    dirty = true;
+                                }
+                                Action::ToggleDetail => {
+                                    app.toggle_detail();
+                                    dirty = true;
+                                }
+                                Action::ExternalEdit => {
+                                    external_edit(&mut session, &mut app)?;
+                                    size = terminal_size();
+                                    dirty = true;
+                                }
+                                Action::Scroll(motion) => {
+                                    let view = size.1.saturating_sub(ui::chrome_rows());
+                                    match motion {
+                                        Scroll::PageUp => app.scrollback.page_up(view),
+                                        Scroll::PageDown => app.scrollback.page_down(view),
+                                        Scroll::Top => app.scrollback.to_top(),
+                                        Scroll::Bottom => app.scrollback.to_bottom(),
+                                        Scroll::LineUp => app.scrollback.scroll_up(3),
+                                        Scroll::LineDown => app.scrollback.scroll_down(3, view),
+                                    }
+                                    dirty = true;
+                                }
+                                Action::Redraw | Action::Accepted | Action::Recalled | Action::Moved => dirty = true,
+                                Action::Ignore => {}
                             }
-                            Action::Redraw | Action::Accepted | Action::Recalled | Action::Moved => dirty = true,
-                            Action::Ignore => {}
+                            if !accepted
+                                && !app
+                                    .overlay
+                                    .as_ref()
+                                    .is_some_and(magi_tui::overlay::Overlay::is_picker)
+                            {
+                                app.refresh_completion(&list_paths);
+                                if let Some(command) = app.workflow_request() {
+                                    direct(&mut app, &command_tx, command).await;
+                                }
+                            }
                         }
-                        // The popup is derived from the prompt, so it is recomputed after every key —
-                        // except the key that just accepted one, and not while a list is open.
-                        if !accepted
-                            && !app
-                                .overlay
-                                .as_ref()
-                                .is_some_and(magi_tui::overlay::Overlay::is_picker)
-                        {
+                        Event::Mouse(mouse) => {
+                            if app.attached.is_none() && pointing::to_surface(&app, mouse, &command_tx).await {
+                                continue;
+                            }
+                            let view = size.1.saturating_sub(ui::chrome_rows());
+                            let pointed =
+                                pointing::on_the_screen(&mut app, mouse, view, size.0, &mut copied);
+                            if matches!(pointed, pointing::Pointing::Nothing) {
+                                continue;
+                            }
+                            if let pointing::Pointing::Steer(seat) = pointed {
+                                dial(&app, seat, socket, &target_tx, &command_tx, &mut held).await;
+                            } else if let pointing::Pointing::Ask(command) = pointed {
+                                direct(&mut app, &command_tx, command).await;
+                            }
+                            dirty = true;
+                        }
+                        Event::Paste(text) => {
+                            if app.login_paste(&text) { dirty = true; continue; }
+                            app.editor.insert_str(&text);
                             app.refresh_completion(&list_paths);
                             if let Some(command) = app.workflow_request() {
                                 direct(&mut app, &command_tx, command).await;
                             }
+                            dirty = true;
                         }
+                        Event::Resize(w, h) => {
+                            size = (w, h);
+                            direct(
+                                &mut app,
+                                &command_tx,
+                                UiCommand::Sized { rows: None, cols: inner_of(size.0), holds: crate::terminal::reports_holds() },
+                            )
+                            .await;
+                            dirty = true;
+                        }
+                        _ => {}
                     }
-                    // magi asks for the pointer — see `terminal::MOUSE_ON` — so it selects text
-                    // itself: mouse reporting is one terminal-wide switch.
-                    Event::Mouse(mouse) => {
-                        // A surface first, when the pointer landed on its rows. Not on a peer's: a
-                        // pointer sent there would be driving that session.
-                        if app.attached.is_none() && pointing::to_surface(&app, mouse, &command_tx).await {
-                            continue;
-                        }
-                        let view = terminal_size().1.saturating_sub(ui::chrome_rows());
-                        let pointed =
-                            pointing::on_the_screen(&mut app, mouse, view, terminal_size().0, &mut copied);
-                        if matches!(pointed, pointing::Pointing::Nothing) {
-                            continue;
-                        }
-                        // A row in the agents view dials that agent, the way `walk` does for the
-                        // keys; a tab sends what its tab needs asked.
-                        if let pointing::Pointing::Steer(seat) = pointed {
-                            dial(&app, seat, socket, &target_tx, &command_tx, &mut held).await;
-                        } else if let pointing::Pointing::Ask(command) = pointed {
-                            direct(&mut app, &command_tx, command).await;
-                        }
-                        dirty = true;
-                    }
-                    Event::Paste(text) => {
-                        if app.login_paste(&text) { dirty = true; continue; }
-                        app.editor.insert_str(&text);
-                        app.refresh_completion(&list_paths);
-                        if let Some(command) = app.workflow_request() {
-                            direct(&mut app, &command_tx, command).await;
-                        }
-                        dirty = true;
-                    }
-                    Event::Resize(..) => {
-                        // The width is the terminal's. Only the height is magi's to grant.
-                        direct(
-                            &mut app,
-                            &command_tx,
-                            UiCommand::Sized { rows: None, cols: inner(), holds: crate::terminal::reports_holds() },
-                        )
-                        .await;
-                        dirty = true;
-                    }
-                    _ => {}
+                }
+                if let Some(out) = leave {
+                    exit = out;
+                    break;
                 }
             }
-            _ = ticker.tick() => {
+            _ = anim_tick.tick(), if app.needs_animation() => {
                 if !app.pane_titled("login") && let Some(command) = app.login_cleanup() {
                     direct(&mut app, &command_tx, command).await;
                 }
-                // The prompt's border scan runs whenever the box is on screen, and one that stopped
-                // when a turn ended would read as the UI having frozen.
                 app.advance();
-                app.poll_details();
-                app.poll_tools();
-                agent_details.pump(&mut app);
+                let _ = app.poll_details();
+                let _ = app.poll_tools();
+                let _ = agent_details.pump(&mut app);
                 if was_busy && !app.is_busy() {
                     app.answered();
                 }
                 was_busy = app.is_busy();
                 app.siblings[2] = casper_up.load(Ordering::Relaxed);
                 dirty = true;
+            }
+            _ = idle_tick.tick(), if !app.needs_animation() => {
+                let mut changed = false;
+                if !app.pane_titled("login") && let Some(command) = app.login_cleanup() {
+                    direct(&mut app, &command_tx, command).await;
+                    changed = true;
+                }
+                changed |= app.poll_details();
+                changed |= app.poll_tools();
+                changed |= agent_details.pump(&mut app);
+                changed |= app.settle_prompt();
+                if was_busy && !app.is_busy() {
+                    app.answered();
+                    changed = true;
+                }
+                was_busy = app.is_busy();
+                let casper = casper_up.load(Ordering::Relaxed);
+                if app.siblings[2] != casper {
+                    app.siblings[2] = casper;
+                    changed = true;
+                }
+                if changed {
+                    dirty = true;
+                }
             }
         }
     }
@@ -677,8 +734,7 @@ fn terminal_size() -> (u16, u16) {
 }
 
 /// The float's inside at this terminal size, as `(rows, cols)`: all a float surface is given.
-pub(super) fn float_room() -> (u16, u16) {
-    let (width, height) = terminal_size();
+pub(super) fn float_room((width, height): (u16, u16)) -> (u16, u16) {
     let inside = magi_tui::pane::Pane::surface_inside(magi_tui::pane::Pane::area(
         ratatui::layout::Rect::new(0, 0, width, height),
     ));
@@ -687,9 +743,7 @@ pub(super) fn float_room() -> (u16, u16) {
 
 /// A block's inside at this terminal size, as `(rows, cols)`: the most a surface drawn in its own
 /// call's block is given, a body that fits on screen under its header and above the prompt.
-pub(super) fn block_room() -> (u16, u16) {
-    let (width, height) = terminal_size();
-    // The block's header and closing row, the gap above it, and the row kept for the scroll rule.
+pub(super) fn block_room((width, height): (u16, u16)) -> (u16, u16) {
     let chrome = magi_tui::metric::footer_rows() + magi_tui::metric::prompt_min_rows() + 4;
     (
         height.saturating_sub(chrome),
@@ -697,6 +751,7 @@ pub(super) fn block_room() -> (u16, u16) {
     )
 }
 
+mod batch;
 /// The socket to the session, and redialling one that dropped.
 mod connecting;
 mod monitoring;
@@ -718,4 +773,4 @@ use commands::{Control, run_command};
 /// Handing the prompt to an editor, and what the screen says about itself.
 #[path = "editing.rs"]
 mod editing;
-use editing::{debug_log, external_edit, inner};
+use editing::{debug_log, external_edit, inner_of};

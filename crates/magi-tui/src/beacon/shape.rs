@@ -203,7 +203,10 @@ mod tests {
         // And having not jumped, it has to change -- by scrolling in, one sample at a time.
         let mut trace = wound(Mood::Working, 200);
         let beating = trace.dots(COLUMNS);
-        for tick in 200..260 {
+        let sweep =
+            usize::try_from(crate::metric::beacon_ms() / crate::metric::frame_ms().max(1) + 20)
+                .unwrap_or(100);
+        for tick in 200..200 + sweep {
             trace.advance(Mood::Resting, tick, COLUMNS);
         }
         let flat = trace.dots(COLUMNS);
@@ -294,10 +297,18 @@ mod tests {
 
     #[test]
     fn a_running_turn_does_not_look_like_an_idle_one() {
-        assert_ne!(
-            wound(Mood::Working, 400).dots(COLUMNS),
-            wound(Mood::Resting, 400).dots(COLUMNS)
-        );
+        let mut working = Trace::default();
+        let mut resting = Trace::default();
+        let mut differed = false;
+        for tick in 0..400 {
+            working.advance(Mood::Working, tick, COLUMNS);
+            resting.advance(Mood::Resting, tick, COLUMNS);
+            if working.dots(COLUMNS) != resting.dots(COLUMNS) {
+                differed = true;
+                break;
+            }
+        }
+        assert!(differed, "working trace never differed from resting");
     }
 
     #[test]

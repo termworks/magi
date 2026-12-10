@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{mpsc, watch};
 
 use super::RECONNECT_DELAY;
-use super::editing::{debug_log, inner};
+use super::editing::{debug_log, inner_of};
 
 /// Keep a connection to whichever session the screen is pointed at, redialling when it drops.
 #[cfg(test)]
@@ -94,16 +94,17 @@ pub(super) async fn connection_loop_with(
         // Straight after the attach and on every resize, including reconnects. The width only: how
         // much room there is comes from the draw. Not to a peer, which has no rows to grant.
         if draws {
+            let size = super::terminal_size();
             let _ = writer
                 .write(&UiCommand::Sized {
                     rows: None,
-                    cols: inner(),
+                    cols: inner_of(size.0),
                     holds: crate::terminal::reports_holds(),
                 })
                 .await;
-            let (rows, cols) = super::float_room();
+            let (rows, cols) = super::float_room(size);
             let _ = writer.write(&UiCommand::FloatSized { rows, cols }).await;
-            let (rows, cols) = super::block_room();
+            let (rows, cols) = super::block_room(size);
             let _ = writer.write(&UiCommand::BlockSized { rows, cols }).await;
         }
 

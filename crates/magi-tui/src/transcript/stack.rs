@@ -60,7 +60,9 @@ impl Seen {
 
 /// One entry, as it was last drawn.
 struct Slot {
-    entry: Entry,
+    entry: Option<Entry>,
+    rev: Option<u64>,
+    call_id: Option<ToolCallId>,
     shown: Detail,
     folded: bool,
     width: u16,
@@ -101,6 +103,45 @@ impl Stack {
         lives: &[Live<'_>],
         folded: &BTreeSet<usize>,
     ) {
+        self.update_inner(entries, None, width, detail, flipped, lives, folded);
+    }
+
+    /// Brings the stack up to `entries` using per-entry revision counters instead of cloning and
+    /// deep-comparing entries each frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_rev(
+        &mut self,
+        entries: &[Entry],
+        revisions: &[u64],
+        width: u16,
+        detail: Detail,
+        flipped: &BTreeSet<ToolCallId>,
+        lives: &[Live<'_>],
+        folded: &BTreeSet<usize>,
+    ) {
+        self.update_inner(
+            entries,
+            Some(revisions),
+            width,
+            detail,
+            flipped,
+            lives,
+            folded,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_inner(
+        &mut self,
+        entries: &[Entry],
+        revisions: Option<&[u64]>,
+        width: u16,
+        detail: Detail,
+        flipped: &BTreeSet<ToolCallId>,
+        lives: &[Live<'_>],
+        folded: &BTreeSet<usize>,
+    ) {
+        let truncated = self.slots.len() > entries.len();
         self.slots.truncate(entries.len());
         self.drawn = 0;
         for (nth, entry) in entries.iter().enumerate() {
@@ -113,11 +154,15 @@ impl Stack {
                 Entry::Tool { id, .. } => lives.iter().find(|live| live.call == id),
                 _ => None,
             };
+            let rev = revisions.and_then(|revs| revs.get(nth).copied());
             let kept = self.slots.get(nth).is_some_and(|slot| {
                 slot.width == width
                     && slot.shown == shown
                     && slot.folded == fold
-                    && slot.entry == *entry
+                    && match rev {
+                        Some(r) => slot.rev == Some(r),
+                        None => slot.entry.as_ref() == Some(entry),
+                    }
                     && match (&slot.live, frame) {
                         (Some(seen), Some(live)) => seen.matches(live),
                         (None, None) => true,
@@ -139,8 +184,14 @@ impl Stack {
                 Some(block) => block.lines(width),
                 None => entry_lines(entry, width, shown),
             };
+            let call_id = match entry {
+                Entry::Tool { id, .. } => Some(id.clone()),
+                _ => None,
+            };
             let slot = Slot {
-                entry: entry.clone(),
+                entry: rev.is_none().then(|| entry.clone()),
+                rev,
+                call_id,
                 shown,
                 folded: fold,
                 width,
@@ -156,7 +207,9 @@ impl Stack {
                 self.slots.push(slot);
             }
         }
-        self.settle();
+        if self.drawn > 0 || truncated {
+            self.settle();
+        }
     }
 
     /// Part each block from the one before with a blank row, unless either side already is one,
@@ -249,10 +302,7 @@ impl Stack {
     /// The tool call block `nth` draws, when it draws one.
     #[must_use]
     pub fn call(&self, nth: usize) -> Option<&ToolCallId> {
-        match &self.slots.get(nth)?.entry {
-            Entry::Tool { id, .. } => Some(id),
-            _ => None,
-        }
+        self.slots.get(nth)?.call_id.as_ref()
     }
 
     /// The block drawing tool call `id`.

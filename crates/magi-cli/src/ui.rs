@@ -10,6 +10,7 @@ use magi_tui::{fold, prompt, status, transcript};
 
 /// Running blocks pinned above the prompt, counted beside the usage, and flashed to be found.
 mod docking;
+mod scrollbar;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::Paragraph;
@@ -30,22 +31,13 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, footer_data: &FooterData) -> u
 
     let rows = area.height;
 
-    // The scan says what the session is doing, so it is chosen here rather than in the prompt. It
-    // goes to whichever box is listening, since a pane owns the keyboard while it is open.
-    let scan = if !app.connected {
-        magi_tui::border::Scan::Off
-    } else if app.is_busy() {
+    // Animate the prompt border only during an active turn; keep idle, typing, and floats calm.
+    let scan = if app.connected && app.is_busy() && app.pane.is_none() {
         magi_tui::border::Scan::Working
-    } else if app.editor.is_blank() {
-        magi_tui::border::Scan::Resting
     } else {
-        magi_tui::border::Scan::Holding
+        magi_tui::border::Scan::Off
     };
-    let (scan, pane_scan) = if app.pane.is_some() {
-        (magi_tui::border::Scan::Off, magi_tui::border::Scan::Focused)
-    } else {
-        (scan, magi_tui::border::Scan::Off)
-    };
+    let pane_scan = magi_tui::border::Scan::Off;
     // A row always sits between the transcript and the prompt, reserved either way: what changes is
     // whether it is blank or carries the rule, not how much room the transcript has.
     let scrolled = !app.scrollback.is_following();
@@ -199,6 +191,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, footer_data: &FooterData) -> u
     }
     magi_tui::clean::scrub_lines(&mut view);
     frame.render_widget(Paragraph::new(view), anchored);
+    scrollbar::draw(frame, &app.scrollback, live_area);
     docking::draw(frame, app, dock_area, docked, lit.as_ref());
     if above && live_area.y > area.y {
         frame.render_widget(

@@ -30,15 +30,16 @@ impl Poller {
         }
     }
 
-    pub(super) fn pump(&mut self, app: &mut App) {
+    pub(super) fn pump(&mut self, app: &mut App) -> bool {
         if app.pane.as_ref().is_none_or(|pane| pane.title != "agents") {
             if let Some(task) = self.task.take() {
                 task.abort();
             }
             while self.receive.try_recv().is_ok() {}
             self.next = Instant::now();
-            return;
+            return false;
         }
+        let mut changed = false;
         while let Ok(batch) = self.receive.try_recv() {
             let now = Instant::now();
             for (id, socket, details) in batch {
@@ -48,15 +49,18 @@ impl Poller {
                     .any(|peer| peer.id == id && peer.ui.as_ref() == Some(&socket))
                 {
                     app.agent_details.insert(id, (socket, details, now));
+                    changed = true;
                 }
             }
             self.next = now + REFRESH;
         }
+        let before = app.agent_details.len();
         app.agent_details.retain(|id, (socket, _, _)| {
             app.reachable
                 .iter()
                 .any(|peer| &peer.id == id && peer.ui.as_ref() == Some(socket))
         });
+        changed |= app.agent_details.len() != before;
         if self.task.as_ref().is_some_and(JoinHandle::is_finished) {
             self.task = None;
         }
@@ -85,7 +89,10 @@ impl Poller {
                 let _ = send.send(batch).await;
             }));
         }
-        app.show_agents();
+        if changed {
+            app.show_agents();
+        }
+        changed
     }
 }
 

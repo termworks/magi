@@ -35,11 +35,7 @@ pub(super) fn debug_log(args: std::fmt::Arguments<'_>) {
     magi_model::noted::note(args);
 }
 
-/// How wide a tool's rows actually are: the prompt box's inside, not the terminal's width, so a
-/// tenant given the terminal width lays itself out wider than its slot and is clipped.
-pub(super) fn inner() -> u16 {
-    crossterm::terminal::size()
-        .map_or(80, |(cols, _)| cols)
-        .saturating_sub(magi_tui::metric::gutter() + 1)
-        .max(20)
+/// Prompt box inner width for a terminal of `cols` columns.
+pub(super) fn inner_of(cols: u16) -> u16 {
+    cols.saturating_sub(magi_tui::metric::gutter() + 1).max(20)
 }

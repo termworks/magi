@@ -60,7 +60,7 @@ metrics! {
     argument_floor: u16 = 12, 4, "Columns any one argument gets, however many there are.";
 
     // ---------------------------------------------------------- the motion
-    frame_ms: u64 = 80, 16, "Milliseconds between frames.";
+    frame_ms: u64 = 30, 16, "Milliseconds between frames.";
     scan_speed: u16 = 100, 0, "How fast the border's light moves, as a percentage of built-in.";
     scan_nose: u16 = 3, 1, "Cells of the border lit ahead of a travelling light.";
     scan_tail: u16 = 10, 1, "Cells of the border lit behind one.";
@@ -115,7 +115,7 @@ mod tests {
     fn the_defaults_are_what_this_was_built_around() {
         assert_eq!(BUILT_IN.menu_rows, 8);
         assert_eq!(BUILT_IN.preview_lines, 10);
-        assert_eq!(BUILT_IN.frame_ms, 80);
+        assert_eq!(BUILT_IN.frame_ms, 30);
     }
 
     #[test]

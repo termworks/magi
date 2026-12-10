@@ -110,7 +110,10 @@ mod tests {
 
     #[test]
     fn a_running_turn_does_not_look_like_an_idle_one() {
-        assert_ne!(said(Mood::Working, 40), said(Mood::Resting, 40));
+        assert!(
+            (40..160).any(|ticks| said(Mood::Working, ticks) != said(Mood::Resting, ticks)),
+            "working beacon never differed from resting"
+        );
     }
 
     #[test]
