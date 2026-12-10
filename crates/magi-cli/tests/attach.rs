@@ -226,7 +226,8 @@ fn fold(mut entries: Vec<Entry>, events: &[HarnessEvent]) -> Vec<Entry> {
             | HarnessEvent::ModelChanged { .. }
             | HarnessEvent::ModeChanged { .. }
             | HarnessEvent::ProfileChanged { .. }
-            | HarnessEvent::PluginStatus { .. } => {}
+            | HarnessEvent::PluginStatus { .. }
+            | HarnessEvent::SteeringQueued { .. } => {}
             HarnessEvent::MessageArrived {
                 who,
                 kin,

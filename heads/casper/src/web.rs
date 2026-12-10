@@ -22,15 +22,57 @@ pub struct Request {
 }
 
 #[derive(Clone)]
+pub(crate) struct SecretHeader {
+    pub host: String,
+    pub header: String,
+    pub secret: String,
+    pub prefix: String,
+}
+
+#[derive(Clone)]
 pub(crate) struct Settings {
     pub allow_private: bool,
     pub timeout: std::time::Duration,
     pub max_bytes: usize,
     pub searxng: Option<String>,
+    pub allow_hosts: Vec<String>,
+    pub secret_headers: Vec<SecretHeader>,
 }
 
 impl Settings {
     fn configured(value: Option<&Value>) -> Self {
+        let allow_hosts = value
+            .and_then(|v| v.get("allow_hosts"))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let secret_headers = value
+            .and_then(|v| v.get("secret_headers"))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        Some(SecretHeader {
+                            host: item.get("host")?.as_str()?.trim().to_ascii_lowercase(),
+                            header: item.get("header")?.as_str()?.trim().to_owned(),
+                            secret: item.get("secret")?.as_str()?.trim().to_owned(),
+                            prefix: item
+                                .get("prefix")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Self {
             allow_private: value
                 .and_then(|v| v["allow_private"].as_bool())
@@ -47,6 +89,8 @@ impl Settings {
                 .unwrap_or(2_000_000)
                 .clamp(1024, 8_000_000),
             searxng: value.and_then(|v| v["searxng"].as_str()).map(str::to_owned),
+            allow_hosts,
+            secret_headers,
         }
     }
 }

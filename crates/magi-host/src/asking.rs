@@ -3,12 +3,14 @@
 //! so the question goes out as an event and the answer comes back on a plain [`std::sync::mpsc`]
 //! receiver. Nobody attached means no: a question nobody can see is not a question.
 
-use magi_proto::permit::{Action, Decision};
+use magi_proto::permit::{Action, Decision, Grant, Lifetime, Scope};
 use magi_proto::{Cursor, HarnessEvent, ToolCallId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+type OverrideCheck = Arc<dyn Fn(&Action) -> bool + Send + Sync>;
 
 pub(crate) mod observing;
 mod waiting;
@@ -57,6 +59,9 @@ pub struct Pending {
     /// Each open question as it was published, in the order asked. A question is an event and is
     /// never journalled, so this is the only place a screen that attaches later can learn of it.
     asked: Mutex<Vec<(ToolCallId, HarnessEvent)>>,
+    grants: Mutex<Vec<Grant>>,
+    profile_grants: Mutex<Vec<Grant>>,
+    overrides: Mutex<Option<OverrideCheck>>,
 }
 
 /// Counts one controlling client able to answer permissions; decrements when it disconnects.
@@ -145,16 +150,132 @@ impl Pending {
         }
     }
 
-    /// Deliver an answer to whoever is waiting for it. An id nobody is waiting on is dropped: the
-    /// turn it belonged to is over.
-    pub fn answer(&self, id: &ToolCallId, decision: Decision) {
-        self.closed(id);
-        let Ok(mut waiting) = self.waiting.lock() else {
-            return;
-        };
-        if let Some(sender) = waiting.remove(id) {
-            let _ = sender.send(decision);
+    /// Seed the live standing and profile grants tracked for immediate re-evaluation of pending asks.
+    pub fn seed_grants(&self, grants: Vec<Grant>, profile_grants: Vec<Grant>) {
+        if let Ok(mut held) = self.grants.lock() {
+            *held = grants;
         }
+        if let Ok(mut held) = self.profile_grants.lock() {
+            *held = profile_grants;
+        }
+    }
+
+    /// Replace ephemeral active-profile grants.
+    pub fn set_profile_grants(&self, profile_grants: Vec<Grant>) {
+        if let Ok(mut held) = self.profile_grants.lock() {
+            *held = profile_grants;
+        }
+    }
+
+    /// Install a predicate identifying actions forced to ask (`magi.ask` / ambiguous commands).
+    pub fn set_overrides(&self, check: OverrideCheck) {
+        if let Ok(mut held) = self.overrides.lock() {
+            *held = Some(check);
+        }
+    }
+
+    /// Whether `action` is forced by `magi.ask`, `magi.deny`, or ambiguity.
+    #[must_use]
+    pub fn is_overridden(&self, action: &Action) -> bool {
+        let check = self.overrides.lock().ok().and_then(|held| held.clone());
+        check.is_some_and(|f| f(action))
+    }
+
+    fn ledger(&self) -> magi_tools::permit::Ledger {
+        let grants = self
+            .grants
+            .lock()
+            .map(|held| held.clone())
+            .unwrap_or_default();
+        let profile_grants = self
+            .profile_grants
+            .lock()
+            .map(|held| held.clone())
+            .unwrap_or_default();
+        magi_tools::permit::Ledger::with_profile(grants, profile_grants)
+    }
+
+    /// Whether live standing or profile grants already cover `action`.
+    #[must_use]
+    pub fn allows(&self, action: &Action) -> bool {
+        self.ledger().allows(action)
+    }
+
+    /// Scope choices to offer for `action`, omitting already-covered commands.
+    #[must_use]
+    pub fn offers_for(&self, action: &Action) -> Vec<Scope> {
+        if self.is_overridden(action) {
+            return vec![Scope::Once];
+        }
+        self.ledger().offers_for(action)
+    }
+
+    /// Deliver an answer to whoever is waiting for it, recording any new standing grant and
+    /// immediately settling other queued asks covered by the updated ledger.
+    pub fn answer(&self, id: &ToolCallId, decision: Decision) {
+        let _ = self.answer_granting(id, decision);
+    }
+
+    /// Same as [`Self::answer`], returning the newly recorded standing grant when one was added.
+    pub(crate) fn answer_granting(&self, id: &ToolCallId, decision: Decision) -> Option<Grant> {
+        let action = self.asked.lock().ok().and_then(|asked| {
+            asked.iter().find_map(|(open, event)| {
+                if open == id
+                    && let HarnessEvent::PermissionAsked { action, .. } = event
+                {
+                    Some(action.clone())
+                } else {
+                    None
+                }
+            })
+        });
+        self.closed(id);
+        if let Ok(mut waiting) = self.waiting.lock()
+            && let Some(sender) = waiting.remove(id)
+        {
+            let _ = sender.send(decision.clone());
+        }
+        let Decision::Allow { scope, lifetime } = decision else {
+            return None;
+        };
+        let grant = magi_tools::permit::standing(&action?, &scope)?;
+        if let Ok(mut held) = self.grants.lock()
+            && !held.contains(&grant)
+        {
+            held.push(grant.clone());
+        }
+        let ledger = self.ledger();
+        let covered: Vec<ToolCallId> = self
+            .asked
+            .lock()
+            .map(|asked| {
+                asked
+                    .iter()
+                    .filter_map(|(other_id, event)| match event {
+                        HarnessEvent::PermissionAsked { action, offers, .. }
+                            if offers.len() > 1
+                                && !self.is_overridden(action)
+                                && ledger.allows(action) =>
+                        {
+                            Some(other_id.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for other_id in covered {
+            self.closed(&other_id);
+            if let Ok(mut waiting) = self.waiting.lock()
+                && let Some(sender) = waiting.remove(&other_id)
+            {
+                let _ = sender.send(Decision::Allow {
+                    scope: Scope::Once,
+                    lifetime,
+                });
+            }
+        }
+        Some(grant)
     }
 
     /// Register a question and hand back the end to wait on.
@@ -348,12 +469,19 @@ impl Asker {
             trace.finish(PermissionOutcome::Unavailable);
             return Decision::Deny;
         };
+        if !self.pending.is_overridden(action) && self.pending.allows(action) {
+            trace.finish(PermissionOutcome::Allowed);
+            return Decision::Allow {
+                scope: Scope::Once,
+                lifetime: Lifetime::Session,
+            };
+        }
         let asked = HarnessEvent::PermissionAsked {
             cursor: (self.cursor)(),
             id: id.clone(),
             tool: tool.to_owned(),
             action: action.clone(),
-            offers: magi_tools::permit::Ledger::offers(action),
+            offers: self.pending.offers_for(action),
             advice: advice.cloned(),
         };
         let Some(receiver) = self.pending.register(id.clone(), asked.clone()) else {
@@ -487,232 +615,5 @@ fn unguessable(kind: char, n: u64) -> Option<ToolCallId> {
     Some(ToolCallId::new(format!("{kind}{n}-{hex}")))
 }
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn monitoring_counts_local_questions_and_forwarded_approvals() {
-        let pending = Pending::new();
-        pending.opened(
-            &ToolCallId::new("p"),
-            HarnessEvent::PermissionAsked {
-                cursor: Cursor::ZERO,
-                id: ToolCallId::new("p"),
-                tool: "read".into(),
-                action: read(),
-                offers: Vec::new(),
-                advice: None,
-            },
-        );
-        pending.opened(
-            &ToolCallId::new("q"),
-            HarnessEvent::Asked {
-                cursor: Cursor::ZERO,
-                id: ToolCallId::new("q"),
-                tool: "choice".into(),
-                question: "pick".into(),
-                options: Vec::new(),
-                detail: Vec::new(),
-            },
-        );
-        assert_eq!(pending.counts(), (1, 1));
-        {
-            let _forwarding = Forwarding::new(&pending);
-            assert_eq!(pending.counts(), (2, 1));
-        }
-        assert_eq!(pending.counts(), (1, 1));
-        pending.cancel();
-        assert_eq!(pending.counts(), (0, 0));
-    }
-
-    #[test]
-    fn cancelling_closes_permission_and_choice_waiters() {
-        let pending = Pending::new();
-        let event = HarnessEvent::Noticed {
-            cursor: Cursor::ZERO,
-            text: "test".into(),
-        };
-        let permission = pending
-            .register(ToolCallId::new("p"), event.clone())
-            .expect("register");
-        let choice = pending
-            .awaiting(ToolCallId::new("q"), event)
-            .expect("register");
-        pending.cancel();
-        assert!(permission.recv().is_err());
-        assert!(choice.recv().is_err());
-        assert!(pending.open().is_empty());
-    }
-
-    #[test]
-    fn a_question_still_open_is_told_to_whoever_attaches_next() {
-        // Asked once, as an event, and never journalled: a screen that stepped onto another agent
-        // and came back was never told, and the turn waited out its five minutes unseen.
-        let pending = Pending::new();
-        let ask = |n: u8| HarnessEvent::Asked {
-            cursor: Cursor::ZERO,
-            id: ToolCallId::new(format!("q{n}")),
-            tool: "read".into(),
-            question: format!("question {n}"),
-            options: Vec::new(),
-            detail: Vec::new(),
-        };
-        let _first = pending
-            .awaiting(ToolCallId::new("q1"), ask(1))
-            .expect("registered");
-        let _second = pending
-            .awaiting(ToolCallId::new("q2"), ask(2))
-            .expect("registered");
-        assert_eq!(
-            pending.open(),
-            vec![ask(1), ask(2)],
-            "both, in the order asked"
-        );
-        pending.chose(&ToolCallId::new("q1"), "yes".into());
-        assert_eq!(
-            pending.open(),
-            vec![ask(2)],
-            "an answered one is not asked again"
-        );
-        pending.drop_choice(&ToolCallId::new("q2"));
-        assert!(pending.open().is_empty());
-    }
-    use magi_tools::approve::Approver;
-
-    fn asker(attached: bool) -> (Arc<Pending>, Asker, Arc<Mutex<Vec<HarnessEvent>>>) {
-        let pending = Arc::new(Pending::new());
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let kept = Arc::clone(&seen);
-        let asker = Asker::new(
-            Arc::clone(&pending),
-            Box::new(move |event| {
-                if let Ok(mut seen) = kept.lock() {
-                    seen.push(event);
-                }
-            }),
-            Box::new(|| Cursor(1)),
-            Box::new(move || attached),
-        );
-        (pending, asker, seen)
-    }
-
-    fn read() -> Action {
-        Action::Read {
-            path: "/etc/shadow".to_owned(),
-        }
-    }
-
-    #[test]
-    fn a_withdrawn_question_is_closed_at_once_and_the_thread_forgets_the_withdrawal() {
-        use magi_tools::approve::Approver;
-        let (pending, asker, seen) = asker(true);
-        let asker = Arc::new(asker);
-        let flag = Arc::new(AtomicBool::new(false));
-        let asking = {
-            let (asker, flag) = (Arc::clone(&asker), Arc::clone(&flag));
-            std::thread::spawn(move || {
-                let decided = withdrawable(flag, || asker.ask("read", &read()));
-                (decided, withdrawn())
-            })
-        };
-        while pending.open().is_empty() {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let began = std::time::Instant::now();
-        flag.store(true, Ordering::SeqCst);
-        let (decided, still) = asking.join().expect("join");
-        assert_eq!(decided, Decision::Deny);
-        assert!(began.elapsed() < Duration::from_secs(2));
-        assert!(pending.open().is_empty(), "the question was left open");
-        assert!(!still, "the withdrawal outlived its scope");
-        assert_eq!(seen.lock().map(|seen| seen.len()).unwrap_or(0), 1);
-        assert!(
-            !withdrawn(),
-            "another thread's withdrawal leaked onto this one"
-        );
-    }
-
-    #[test]
-    fn nobody_attached_is_a_refusal_and_asks_nothing() {
-        // A question nobody can see is not a question.
-        let (_, asker, seen) = asker(false);
-        assert_eq!(asker.ask("read", &read()), Decision::Deny);
-        assert!(
-            seen.lock().expect("lock").is_empty(),
-            "and it is not published"
-        );
-    }
-
-    #[test]
-    fn unattended_parking_publishes_and_waits_for_late_approver() {
-        let (pending, asker, seen) = asker(false);
-        let asker = asker.parking(true);
-        let answering = {
-            let pending = Arc::clone(&pending);
-            std::thread::spawn(move || {
-                for _ in 0..200 {
-                    if let Some(HarnessEvent::PermissionAsked { id, .. }) =
-                        pending.open().into_iter().next()
-                    {
-                        pending.answer(
-                            &id,
-                            Decision::Allow {
-                                scope: magi_proto::permit::Scope::Once,
-                                lifetime: magi_proto::permit::Lifetime::Session,
-                            },
-                        );
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            })
-        };
-        let decision = asker.ask("read", &read());
-        assert!(matches!(decision, Decision::Allow { .. }));
-        assert_eq!(seen.lock().expect("lock").len(), 1);
-        let _ = answering.join();
-    }
-
-    #[test]
-    fn a_question_is_published_with_the_widths_it_can_be_answered_at() {
-        let (pending, asker, seen) = asker(true);
-        let watching = Arc::clone(&seen);
-        let answering = std::thread::spawn(move || {
-            for _ in 0..200 {
-                // A guess at the id, which must not land.
-                pending.answer(&ToolCallId::new("p0"), Decision::Deny);
-                let asked = watching.lock().ok().and_then(|seen| seen.first().cloned());
-                if let Some(HarnessEvent::PermissionAsked { id, .. }) = asked {
-                    pending.answer(
-                        &id,
-                        Decision::Allow {
-                            scope: magi_proto::permit::Scope::Once,
-                            lifetime: magi_proto::permit::Lifetime::Session,
-                        },
-                    );
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        });
-        let decision = asker.ask("read", &read());
-        assert!(matches!(decision, Decision::Allow { .. }));
-
-        let seen = seen.lock().expect("lock");
-        let HarnessEvent::PermissionAsked { action, offers, .. } = seen.first().expect("published")
-        else {
-            panic!("wrong event");
-        };
-        assert_eq!(action, &read());
-        assert!(offers.len() >= 2, "narrow and broad, not just yes");
-        drop(seen);
-        let _ = answering.join();
-    }
-
-    #[test]
-    fn an_answer_nobody_is_waiting_for_is_dropped() {
-        // The turn it belonged to is over; acting on it would allow something unwatched.
-        let pending = Pending::new();
-        pending.answer(&ToolCallId::new("gone"), Decision::Deny);
-    }
-}
+#[path = "asking/tests.rs"]
+mod tests;

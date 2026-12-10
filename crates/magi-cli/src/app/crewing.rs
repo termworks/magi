@@ -68,6 +68,7 @@ impl App {
         self.profile = None;
         self.profiles.clear();
         self.plugin_status = None;
+        self.steering.clear();
         self.clear_workflows();
         self.set_status(magi_proto::AgentStatus::Idle);
         self.selection = None;

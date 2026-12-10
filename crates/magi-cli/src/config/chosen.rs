@@ -171,6 +171,9 @@ mod entry_point {
                         .file_name()
                         .to_string_lossy()
                         .into_owned();
+                    if !leaf.ends_with(".lua") {
+                        continue;
+                    }
                     assert!(
                         init.contains(&format!("magi.load(\"{name}/{leaf}\")")),
                         "init.lua never loads {name}/{leaf}"

@@ -50,7 +50,11 @@ pub enum Action {
     /// list is open is what says whether this puts a run out of reach or removes it.
     Forget(String),
     Submit(String),
+    /// Queue a mid-turn steering message while a turn is running.
+    Steer(String),
     Command(String),
+    /// Background a slow running call or detach focus while keeping it running.
+    Background,
     Interrupt,
     /// Point the screen at the next agent along, or the previous one. The two arrows in the footer
     /// are the only sign they exist, and a control you can only click is one nobody finds twice.
@@ -273,11 +277,27 @@ pub fn handle(
             KeyCode::Left | KeyCode::BackTab if open.has_tabs() => {
                 return Action::Tab { forward: false };
             }
-            KeyCode::Right if open.has_tabs() => {
+            KeyCode::Right | KeyCode::Tab if open.has_tabs() => {
                 return Action::Tab { forward: true };
             }
             KeyCode::Char('a') if ctrl => {
                 return Action::ToggleAll;
+            }
+            KeyCode::Char('u') if ctrl => {
+                open.clear_query();
+                return Action::Accepted;
+            }
+            KeyCode::Char('w') if ctrl => {
+                open.pop_word();
+                return Action::Accepted;
+            }
+            KeyCode::Char('p') if ctrl => {
+                open.previous();
+                return Action::Accepted;
+            }
+            KeyCode::Char('n') if ctrl => {
+                open.next();
+                return Action::Accepted;
             }
             // Typing narrows the list rather than reaching the prompt.
             KeyCode::Char(c) if !ctrl && !alt => {
@@ -295,6 +315,22 @@ pub fn handle(
             }
             KeyCode::Down => {
                 open.next();
+                return Action::Accepted;
+            }
+            KeyCode::PageUp => {
+                open.page_up();
+                return Action::Accepted;
+            }
+            KeyCode::PageDown => {
+                open.page_down();
+                return Action::Accepted;
+            }
+            KeyCode::Home => {
+                open.first();
+                return Action::Accepted;
+            }
+            KeyCode::End => {
+                open.last();
                 return Action::Accepted;
             }
             KeyCode::Enter | KeyCode::Tab => {
@@ -340,6 +376,7 @@ pub fn handle(
         KeyCode::Char('d') if ctrl && editor.is_blank() => return Action::Ignore,
         KeyCode::Char('x') if ctrl => return Action::ExternalEdit,
         KeyCode::Char('o') if ctrl => return Action::ToggleDetail,
+        KeyCode::Char('b') if ctrl && busy => return Action::Background,
         // The unshifted `<` and `>` keys, which the footer draws. Alt because the characters
         // themselves are text a prompt has to hold, and every other modifier is spoken for.
         KeyCode::Char(',') if alt => return Action::Crew { forward: false },
@@ -355,7 +392,18 @@ pub fn handle(
         match key.code {
             KeyCode::Esc => {
                 *overlay = None;
+                if modal.commanding() && editor.text() == ":" {
+                    modal.close_command(editor);
+                }
                 return Action::Redraw;
+            }
+            KeyCode::Char('p') if ctrl => {
+                open.prev();
+                return Action::Moved;
+            }
+            KeyCode::Char('n') if ctrl => {
+                open.next();
+                return Action::Moved;
             }
             KeyCode::Up => {
                 // At the top of the menu, Up leaves it for history rather than wrapping round.
@@ -421,16 +469,12 @@ pub fn handle(
         }
         // The command line runs whether or not a turn is going: `:q` does not wait on the daemon.
         KeyCode::Enter if modal.commanding() => modal::finish_command(editor, modal),
-        KeyCode::Enter => {
-            if busy {
-                return Action::Ignore;
-            }
-            match editor.submit() {
-                Some(text) if text.trim_start().starts_with(':') => Action::Command(text),
-                Some(text) => Action::Submit(text),
-                None => Action::Ignore,
-            }
-        }
+        KeyCode::Enter => match editor.submit() {
+            Some(text) if text.trim_start().starts_with(':') => Action::Command(text),
+            Some(text) if busy => Action::Steer(text),
+            Some(text) => Action::Submit(text),
+            None => Action::Ignore,
+        },
         // Backspacing the colon away is how vim leaves a command line, and the prompt is restored.
         KeyCode::Backspace if modal.commanding() && editor.text() == ":" => {
             modal.close_command(editor);

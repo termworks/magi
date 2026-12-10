@@ -186,6 +186,7 @@ impl App {
         if !self.granted.contains(&grant) {
             self.granted.push(grant);
         }
+        self.prune_covered_asks();
     }
 }
 

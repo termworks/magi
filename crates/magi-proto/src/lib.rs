@@ -499,6 +499,10 @@ pub enum HarnessEvent {
         verb: String,
         answer: serde_json::Value,
     },
+    /// Queued mid-turn steering messages waiting for the next tool-round boundary.
+    SteeringQueued {
+        queued: Vec<String>,
+    },
 }
 
 /// How many of each kind of slot a layout held.
@@ -556,7 +560,8 @@ impl HarnessEvent {
             | Self::ModelsRefreshed { .. }
             | Self::Authentication { .. }
             | Self::WorkflowsListed { .. }
-            | Self::MemoryAnswered { .. } => Cursor::ZERO,
+            | Self::MemoryAnswered { .. }
+            | Self::SteeringQueued { .. } => Cursor::ZERO,
         }
     }
 }

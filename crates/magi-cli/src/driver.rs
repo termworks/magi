@@ -170,7 +170,7 @@ pub async fn run(
     let list_paths = |query: &str| {
         path_cache
             .as_ref()
-            .map(|cache| cache.list(query))
+            .map(|cache| cache.list_annotated(query))
             .unwrap_or_default()
     };
 
@@ -252,8 +252,13 @@ pub async fn run(
                 .map(|sel| magi_tui::select::text(drawn.buffer, sel, drawn.area))
                 .filter(|text| !text.is_empty());
             dirty = false;
-            if shown != app.modal.mode {
-                shown = app.modal.mode;
+            let cursor_mode = if app.picker_query().is_some() {
+                magi_tui::vim::Mode::Insert
+            } else {
+                app.modal.mode
+            };
+            if shown != cursor_mode {
+                shown = cursor_mode;
                 let _ = crossterm::execute!(std::io::stdout(), crate::terminal::shape(shown));
             }
             if let Some(text) = copy {
@@ -443,36 +448,15 @@ pub async fn run(
                                     dirty = true;
                                 }
                                 Action::Submit(text) => {
-                                    let saved = text.clone();
-                                    tokio::task::spawn_blocking(move || crate::history::remember(&saved));
-                                    let briefed = if magi_tui::trigger::named(
-                                        &text,
-                                        magi_tui::trigger::Trigger::Instance,
-                                    )
-                                    .is_empty()
-                                    {
-                                        String::new()
-                                    } else {
-                                        let mind = app.mind.clone();
-                                        let prompt_text = text.clone();
-                                        let proj = project.to_owned();
-                                        tokio::task::spawn_blocking(move || {
-                                            crate::melchior::briefing(&mind, &prompt_text, &proj)
-                                        })
-                                        .await
-                                        .unwrap_or_default()
-                                    };
-                                    let aside = if app.attached.is_none() {
-                                        seat.remind(briefed)
-                                    } else {
-                                        briefed
-                                    };
-                                    direct(
-                                        &mut app,
-                                        &command_tx,
-                                        UiCommand::SubmitPrompt { text, aside, images: Vec::new() },
-                                    )
-                                    .await;
+                                    prompts::submit(&mut app, &command_tx, &seat, project, text).await;
+                                    dirty = true;
+                                }
+                                Action::Steer(text) => {
+                                    prompts::steer(&mut app, &command_tx, text).await;
+                                    dirty = true;
+                                }
+                                Action::Background => {
+                                    prompts::background(&mut app);
                                     dirty = true;
                                 }
                                 Action::Command(text) => {
@@ -511,13 +495,19 @@ pub async fn run(
                                         Control::Send(command) => {
                                             direct(&mut app, &command_tx, command).await;
                                         }
+                                        Control::Dream => {
+                                            prompts::dream(&mut app).await;
+                                        }
+                                        Control::Learn(name) => {
+                                            prompts::learn(&mut app, &command_tx, name).await;
+                                        }
                                         Control::Continue => {}
                                     }
                                     dirty = true;
                                 }
                                 Action::Search | Action::Match { .. } => {}
                                 Action::Interrupt => {
-                                    direct(&mut app, &command_tx, UiCommand::Interrupt).await;
+                                    prompts::interrupt_or_pop_steering(&mut app, &command_tx).await;
                                     dirty = true;
                                 }
                                 Action::Crew { forward } => {
@@ -656,6 +646,19 @@ pub async fn run(
                         }
                         Event::Paste(text) => {
                             if app.login_paste(&text) { dirty = true; continue; }
+                            if let Some(open) = app
+                                .overlay
+                                .as_mut()
+                                .and_then(magi_tui::overlay::Overlay::picker)
+                                && !open.quick_keys()
+                                && open.asking().is_none()
+                            {
+                                for ch in text.chars().filter(|c| !c.is_control()) {
+                                    open.push(ch);
+                                }
+                                dirty = true;
+                                continue;
+                            }
                             app.editor.insert_str(&text);
                             app.refresh_completion(&list_paths);
                             if let Some(command) = app.workflow_request() {
@@ -769,6 +772,7 @@ mod pointing;
 /// The colon commands. A closed list, in a file of its own.
 mod commands;
 use commands::{Control, run_command};
+mod prompts;
 
 /// Handing the prompt to an editor, and what the screen says about itself.
 #[path = "editing.rs"]

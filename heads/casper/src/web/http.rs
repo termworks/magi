@@ -63,6 +63,9 @@ pub(crate) fn validated(
     source: &str,
     settings: &Settings,
 ) -> Result<(Url, Vec<SocketAddr>), String> {
+    if crate::secrets::has_leak(source) {
+        return Err("outbound URL contains detectable secret material; request blocked".into());
+    }
     let url = Url::parse(source).map_err(|why| format!("invalid URL: {why}"))?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
@@ -75,6 +78,16 @@ pub(crate) fn validated(
         .ok_or("URL needs a host")?
         .trim_matches(['[', ']'])
         .to_owned();
+    if !settings.allow_hosts.is_empty() {
+        let lower = host.to_ascii_lowercase();
+        let allowed = settings
+            .allow_hosts
+            .iter()
+            .any(|rule| lower == *rule || lower.ends_with(&format!(".{rule}")));
+        if !allowed {
+            return Err(format!("host `{host}` is not in `casper.web.allow_hosts`"));
+        }
+    }
     let port = url.port_or_known_default().ok_or("URL needs a port")?;
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -115,8 +128,19 @@ pub(crate) fn fetch(source: &str, settings: &Settings) -> Result<Fetched, String
             .resolve_to_addrs(url.host_str().ok_or("URL has no host")?, &addresses)
             .build()
             .map_err(|why| format!("HTTP client could not start: {why}"))?;
-        let response = client
-            .get(url.clone())
+        let mut req = client.get(url.clone());
+        let host_lower = url
+            .host_str()
+            .unwrap_or_default()
+            .trim_matches(['[', ']'])
+            .to_ascii_lowercase();
+        for binding in &settings.secret_headers {
+            if host_lower == binding.host || host_lower.ends_with(&format!(".{}", binding.host)) {
+                let value = crate::secrets::resolve_named(&binding.secret)?;
+                req = req.header(&binding.header, format!("{}{}", binding.prefix, value));
+            }
+        }
+        let response = req
             .send()
             .map_err(|why| format!("web request failed: {why}"))?;
         let status = response.status();
@@ -228,6 +252,8 @@ mod tests {
             timeout: std::time::Duration::from_secs(10),
             max_bytes: 1024,
             searxng: None,
+            allow_hosts: Vec::new(),
+            secret_headers: Vec::new(),
         };
         let fetched = super::fetch(&format!("https://localhost:{port}/"), &settings);
         assert!(fetched.is_err(), "an untrusted certificate was accepted");

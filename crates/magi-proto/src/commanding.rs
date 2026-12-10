@@ -79,6 +79,12 @@ pub enum UiCommand {
         /// What they said. Whether it starts a turn follows from `sort`, in `magi_host::wants_answering`.
         text: String,
     },
+    /// Queue a mid-turn steering message delivered at the next safe tool-round boundary.
+    Steer {
+        text: String,
+    },
+    /// Remove any queued mid-turn steering messages.
+    ClearSteering,
     Interrupt,
     RefreshModels,
     Authenticate {
@@ -152,6 +158,12 @@ pub enum UiCommand {
         /// How many entries from the start to keep, or `None` for "undo the last exchange".
         keeps: Option<usize>,
     },
+    /// Rewind both the conversation branch and working-tree files to the recorded shadow checkpoint.
+    RewindFiles {
+        keeps: Option<usize>,
+    },
+    /// Show the cumulative working-tree diff since the most recent turn checkpoint.
+    DiffCheckpoint,
     /// Continue a session recorded earlier, in place of this one; every attached UI follows.
     Resume {
         id: String,
@@ -197,6 +209,8 @@ impl UiCommand {
             Self::SubmitPrompt { .. } => "submit_prompt",
             Self::SubmitTracked { .. } => "submit_tracked",
             Self::Arrived { .. } => "arrived",
+            Self::Steer { .. } => "steer",
+            Self::ClearSteering => "clear_steering",
             Self::Interrupt => "interrupt",
             Self::RefreshModels => "refresh_models",
             Self::Authenticate { .. } => "authenticate",
@@ -217,6 +231,8 @@ impl UiCommand {
             Self::DeclareNeeds => "declare_needs",
             Self::TakeGrants { .. } => "take_grants",
             Self::Branch { .. } => "branch",
+            Self::RewindFiles { .. } => "rewind_files",
+            Self::DiffCheckpoint => "diff_checkpoint",
             Self::Resume { .. } => "resume",
             Self::Memory { .. } => "memory",
             Self::Detach => "detach",

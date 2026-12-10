@@ -184,6 +184,10 @@ pub const CLI_VERBS: &[(&str, &str)] = &[
         "serve",
         "bind a session's socket and answer tools and run on it",
     ),
+    (
+        "checkpoint",
+        "snapshot, diff, or restore a shadow-git working tree",
+    ),
 ];
 
 /// Every verb casper answers on its socket: the tool surface, kept open across a session's calls.

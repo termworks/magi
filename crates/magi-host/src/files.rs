@@ -81,6 +81,11 @@ impl Files {
             state.entries.clear();
         }
     }
+    pub(crate) fn clear_observations(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.entries.clear();
+        }
+    }
 }
 
 pub(crate) struct Call {

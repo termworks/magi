@@ -139,8 +139,14 @@ pub fn parse_grant_shorthand(spec: &str) -> Option<Grant> {
     }
     let scope = match rest {
         None | Some("" | "*") => Scope::Anything,
-        Some(target) if verb == "run" => Scope::Program {
-            program: target.to_owned(),
+        Some(target) if verb == "run" => match target.split_once(char::is_whitespace) {
+            Some((program, rest)) if !rest.trim().is_empty() => Scope::Command {
+                program: program.to_owned(),
+                subcommand: rest.trim().to_owned(),
+            },
+            _ => Scope::Program {
+                program: target.to_owned(),
+            },
         },
         Some(target) => Scope::Directory {
             path: target.to_owned(),

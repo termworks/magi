@@ -8,6 +8,7 @@ use magi_proto::{AgentStatus, Entry, MessageId, ToolCallId};
 use magi_tools::{Ops, Registry};
 
 pub use crate::catalog::Backend;
+mod checkpoint;
 mod identity;
 mod images;
 
@@ -421,7 +422,9 @@ async fn run_scoped(
     let mut tighter: Option<magi_model::Context> = None;
     let mut replans: u32 = 0;
     let mut progress = progress::Progress::default();
+    let mut stall_nudge: Option<String> = None;
     let mut checked_images = crate::images::History::default();
+    let turn_checkpoint = checkpoint::before_turn(session, backend).await;
 
     for _ in 0..MAX_ROUNDS {
         // A turn is one exchange with the model, and this is where a watcher learns of it.
@@ -439,6 +442,9 @@ async fn run_scoped(
         };
         context.tools.clone_from(&tools);
         context.system.clone_from(&backend.system);
+        if let Some(guidance) = stall_nudge.take() {
+            context.messages.push(magi_model::Message::user(guidance));
+        }
         // The one place a request is measured as it will be sent: after the instructions and the
         // declarations are on it, and before anything can add to it. Every path reaches here —
         // a fresh layout, the last one grown, and the tighter one a provider's refusal asked for.
@@ -611,6 +617,10 @@ async fn run_scoped(
 
         let calls = turn_calls(&turn);
         if calls.is_empty() {
+            if commit_steering(session).await? {
+                continue;
+            }
+            checkpoint::review_architect(session, backend, turn_checkpoint.as_deref()).await;
             return Ok(());
         }
 
@@ -675,7 +685,7 @@ async fn run_scoped(
             }
             let file_delivery = output.file_delivery.take();
             images::fence(&mut output, image_profile, &images::profile(&held, backend));
-            progress.completed(completion, &output);
+            progress.completed(completion, call, &output);
             let file_failed = output.is_error;
             held.hint(&call.id, output.hints);
             held.amend_at(
@@ -712,21 +722,18 @@ async fn run_scoped(
             session.lock().await.set_status(AgentStatus::Idle);
             return Ok(());
         }
-        if let Some(why) = progress.stopped() {
-            let mut held = session.lock().await;
-            let id = MessageId::new(format!("no-progress-{}", held.cursor().next().0));
-            held.commit(Entry::Assistant {
-                id,
-                text: String::new(),
-                thinking: String::new(),
-                stop_reason: Some(StopReason::Error),
-                error: Some(why.to_owned()),
-                signatures: magi_proto::Signatures::default(),
-                usage: magi_proto::Usage::default(),
-            })?;
-            held.set_status(AgentStatus::Idle);
+        if progress
+            .settle_round(
+                session,
+                registry,
+                u32::try_from(prompt.round).unwrap_or(u32::MAX),
+                &mut stall_nudge,
+            )
+            .await?
+        {
             return Ok(());
         }
+        let _ = commit_steering(session).await?;
     }
 
     let mut held = session.lock().await;
@@ -743,6 +750,28 @@ async fn run_scoped(
     })?;
     held.set_status(AgentStatus::Idle);
     Ok(())
+}
+
+/// Commit any queued mid-turn steering messages as user entries before the next round.
+async fn commit_steering(session: &tokio::sync::Mutex<Session>) -> Result<bool, crate::HostError> {
+    let mut held = session.lock().await;
+    let queued = held.drain_steering();
+    if queued.is_empty() {
+        return Ok(false);
+    }
+    for text in queued {
+        let id = MessageId::new(format!("u{}", held.cursor().next().0));
+        held.commit(Entry::User {
+            id,
+            text,
+            aside: String::new(),
+            images: Vec::new(),
+        })?;
+    }
+    held.set_status(AgentStatus::Working {
+        label: "Thinking".into(),
+    });
+    Ok(true)
 }
 
 /// The calls a finished turn is waiting on, if any.

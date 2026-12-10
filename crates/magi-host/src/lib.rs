@@ -9,6 +9,7 @@ pub mod broker;
 pub mod cancel;
 pub mod catalog;
 mod catching;
+pub(crate) mod checkpoints;
 pub mod context;
 pub mod declaring;
 pub mod driving;
@@ -656,6 +657,8 @@ async fn guard(
         held.judging = judging::described_by(catalog, &standing);
         held.publisher()
     };
+    pending.seed_grants(catalog.grants.clone(), catalog.profile_grants.clone());
+    let allows_pending = Arc::clone(&pending);
     let mut judged = judging::Judged::new(
         Arc::clone(&person.approver),
         Arc::new(judging::Helper::new(asking, &catalog.cwd)),
@@ -668,11 +671,21 @@ async fn guard(
                 text,
             });
         }),
-    );
+    )
+    .with_standing_allows(Arc::new(move |action| allows_pending.allows(action)));
     if catalog.unattended == catalog::Unattended::JudgeThenPark {
-        judged = judged.judge_unattended(Arc::new(move || !pending.has_approver()));
+        let check_pending = Arc::clone(&pending);
+        judged = judged.judge_unattended(Arc::new(move || !check_pending.has_approver()));
     }
-    person.approver = Arc::new(judged);
+    let judged = Arc::new(judged);
+    let weak = Arc::downgrade(&judged);
+    pending.set_overrides(Arc::new(move |action| {
+        weak.upgrade().is_some_and(|g| {
+            use magi_tools::approve::Approver;
+            g.overrides(action)
+        })
+    }));
+    person.approver = judged;
     person.standing = standing;
     person
 }

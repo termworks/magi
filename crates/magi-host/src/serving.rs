@@ -139,6 +139,16 @@ pub(super) async fn connection(stream: UnixStream, served: Served) -> Result<(),
                     .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
                     .map_err(Into::into);
             }
+            if !person.approver.overrides(&action) && pending.allows(&action) {
+                let allowed = magi_proto::permit::Decision::Allow {
+                    scope: magi_proto::permit::Scope::Once,
+                    lifetime: magi_proto::permit::Lifetime::Session,
+                };
+                let sent = tokio::time::timeout(writing, writer.write(&allowed)).await;
+                return sent
+                    .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
+                    .map_err(Into::into);
+            }
             let approver = Arc::clone(&person.approver);
             return crate::reviewing::review(approver, tool, action, reader, writer, writing).await;
         }
@@ -319,6 +329,12 @@ pub(super) async fn connection(stream: UnixStream, served: Served) -> Result<(),
                             writer.write(&HarnessEvent::Refused { cursor, message }).await?;
                         }
                     }
+                    Some(UiCommand::Steer { text }) => {
+                        session.lock().await.push_steering(text);
+                    }
+                    Some(UiCommand::ClearSteering) => {
+                        session.lock().await.clear_steering();
+                    }
                     Some(UiCommand::SetUnsure { band }) => {
                         let _change = preparing.changing().await;
                         judging::widen(&session, &person.standing, band).await;
@@ -335,6 +351,9 @@ pub(super) async fn connection(stream: UnixStream, served: Served) -> Result<(),
                         if let Some(message) = switch_profile(&session, worker, models, person, scribe, &name).await {
                             let cursor = session.lock().await.cursor();
                             writer.write(&HarnessEvent::Refused { cursor, message }).await?;
+                        } else {
+                            let profile_grants = models.catalog.read().await.profile_grants.clone();
+                            pending.set_profile_grants(profile_grants);
                         }
                     }
                     // To the screen that asked, not every screen: a view of notes is one person's.
@@ -381,14 +400,84 @@ pub(super) async fn connection(stream: UnixStream, served: Served) -> Result<(),
                         if let Some(keeps) =
                             keeps.or_else(|| context::rewind_point(held.entries()))
                         {
-                            // Journalled, not applied: the entries it skips are still there.
                             let id = MessageId::new(format!("b{}", held.cursor().next().0));
                             held.commit(Entry::Branch { id, keeps })?;
                         }
                     }
+                    Some(UiCommand::RewindFiles { keeps }) => {
+                        let _change = preparing.changing().await;
+                        let (busy, keep, tree, cursor) = {
+                            let held = session.lock().await;
+                            let keep = keeps.or_else(|| context::rewind_point(held.entries()));
+                            let tree = keep.and_then(|k| held.checkpoints.for_keep(k).map(str::to_owned));
+                            (held.busy(), keep, tree, held.cursor())
+                        };
+                        if busy {
+                            writer.write(&HarnessEvent::Refused {
+                                cursor,
+                                message: "session is busy; rewind files after queued work finishes".into(),
+                            }).await?;
+                            continue;
+                        }
+                        let Some(keeps) = keep else { continue };
+                        let Some(tree) = tree else {
+                            writer.write(&HarnessEvent::Refused {
+                                cursor,
+                                message: "no shadow-git checkpoint recorded for that turn".into(),
+                            }).await?;
+                            continue;
+                        };
+                        let backend = worker.read().await.as_ref().and_then(|w| w.backend());
+                        let restore_res = match backend.as_ref().filter(|b| !b.tooling.program.is_empty()) {
+                            Some(b) => crate::checkpoints::restore(&b.tooling.program, &b.cwd, &tree).await,
+                            None => Err("no tools program configured for checkpoint restore".into()),
+                        };
+                        match restore_res {
+                            Ok(()) => {
+                                let mut held = session.lock().await;
+                                held.file_revisions().clear_observations();
+                                let id = MessageId::new(format!("b{}", held.cursor().next().0));
+                                held.commit(Entry::Branch { id, keeps })?;
+                                let short = tree.get(..8).unwrap_or(&tree);
+                                let _ = held.commit(Entry::Notice {
+                                    text: format!("Rewound conversation and restored working tree to checkpoint {short}."),
+                                });
+                            }
+                            Err(message) => {
+                                writer.write(&HarnessEvent::Refused { cursor, message }).await?;
+                            }
+                        }
+                    }
+                    Some(UiCommand::DiffCheckpoint) => {
+                        let (tree, cursor) = {
+                            let held = session.lock().await;
+                            (held.checkpoints.latest().map(str::to_owned), held.cursor())
+                        };
+                        let text = match tree {
+                            None => "No shadow-git checkpoint recorded yet in this session.".to_owned(),
+                            Some(tree) => {
+                                let backend = worker.read().await.as_ref().and_then(|w| w.backend());
+                                match backend.as_ref().filter(|b| !b.tooling.program.is_empty()) {
+                                    Some(b) => match crate::checkpoints::diff(&b.tooling.program, &b.cwd, &tree).await {
+                                        Ok(d) if d.trim().is_empty() => "Working tree matches the latest checkpoint (no changes).".to_owned(),
+                                        Ok(d) => d,
+                                        Err(why) => format!("diff failed: {why}"),
+                                    },
+                                    None => "No tools program configured for checkpoint diff.".to_owned(),
+                                }
+                            }
+                        };
+                        writer.write(&HarnessEvent::Noticed { cursor, text }).await?;
+                    }
                     // Handed straight to whoever is blocked on it; an id nobody waits on is dropped.
                     Some(UiCommand::Permit { id, decision }) => {
-                        pending.answer(&id, decision);
+                        if let Some(grant) = pending.answer_granting(&id, decision) {
+                            let held = session.lock().await;
+                            let cursor = held.cursor();
+                            let _ = held
+                                .publisher()
+                                .send(HarnessEvent::Granted { cursor, grant });
+                        }
                     }
                     // The same, for a question a tool asked in its own words.
                     Some(UiCommand::Answered { id, choice }) => {

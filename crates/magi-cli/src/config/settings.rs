@@ -13,8 +13,18 @@ pub fn rules(loaded: &Loaded, key: &str) -> Vec<magi_proto::permit::Grant> {
         }
         let named = |field: &str| rule.get(field).and_then(|v| v.as_str()).map(str::to_owned);
         named("program")
-            .map(|program| Scope::Program { program })
-            .or_else(|| named("directory").map(|path| Scope::Directory { path }))
+            .map(|program| match named("subcommand") {
+                Some(subcommand) if !subcommand.is_empty() => Scope::Command {
+                    program,
+                    subcommand,
+                },
+                _ => Scope::Program { program },
+            })
+            .or_else(|| {
+                named("directory")
+                    .or_else(|| named("host"))
+                    .map(|path| Scope::Directory { path })
+            })
     };
     loaded
         .config

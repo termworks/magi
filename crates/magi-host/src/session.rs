@@ -69,6 +69,8 @@ pub struct Session {
     profiles: Vec<(String, String)>,
     plugin_status: Option<String>,
     base_model: Option<String>,
+    steering: Vec<String>,
+    pub(crate) checkpoints: crate::checkpoints::Store,
 }
 
 impl Session {
@@ -119,7 +121,44 @@ impl Session {
             profiles: Vec::new(),
             plugin_status: None,
             base_model: None,
+            steering: Vec::new(),
+            checkpoints: crate::checkpoints::Store::default(),
         }
+    }
+
+    /// Queue a mid-turn steering message and notify attached UIs.
+    pub fn push_steering(&mut self, text: String) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() || self.steering.len() >= 16 {
+            return;
+        }
+        self.steering.push(trimmed.to_owned());
+        let _ = self.events.send(HarnessEvent::SteeringQueued {
+            queued: self.steering.clone(),
+        });
+    }
+
+    /// Clear queued steering messages and notify attached UIs.
+    pub fn clear_steering(&mut self) {
+        if self.steering.is_empty() {
+            return;
+        }
+        self.steering.clear();
+        let _ = self
+            .events
+            .send(HarnessEvent::SteeringQueued { queued: Vec::new() });
+    }
+
+    /// Drain queued steering messages at a turn boundary and notify attached UIs.
+    pub fn drain_steering(&mut self) -> Vec<String> {
+        if self.steering.is_empty() {
+            return Vec::new();
+        }
+        let drained = std::mem::take(&mut self.steering);
+        let _ = self
+            .events
+            .send(HarnessEvent::SteeringQueued { queued: Vec::new() });
+        drained
     }
 
     /// Keep helper jobs to run when the turn is over.

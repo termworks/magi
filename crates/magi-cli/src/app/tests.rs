@@ -560,7 +560,9 @@ mod picking {
         assert!(!picker.current().expect("choice").ready);
         assert!(shown.contains(&app.choices[0].name), "{shown}");
         let narrow = magi_tui::picker::render(picker, 76);
-        assert!(narrow[2].to_string().contains(&app.choices[0].name));
+        let narrow_row = narrow[2].to_string();
+        assert!(narrow_row.contains("openrouter/vendor/"), "{narrow_row}");
+        assert!(narrow_row.contains("1.0k"), "{narrow_row}");
         assert_eq!(narrow.len(), 3);
         assert!(shown.contains("text,image→text"), "{shown}");
         assert!(

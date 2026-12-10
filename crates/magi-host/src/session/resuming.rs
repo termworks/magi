@@ -137,6 +137,7 @@ impl Session {
     pub(crate) fn resume_prepared(&mut self, journal: Journal) {
         self.files.retire();
         self.files = crate::files::Files::default();
+        self.checkpoints.clear();
         self.journal = journal;
         self.frames = crate::frames::Frames::resumed();
         self.strict = Default::default();

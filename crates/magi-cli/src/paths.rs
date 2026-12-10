@@ -97,6 +97,43 @@ impl Cache {
         }
         found
     }
+
+    /// Returns cached path candidates annotated with rough token counts (`path\t~N tok`).
+    #[must_use]
+    pub fn list_annotated(&self, query: &str) -> Vec<String> {
+        self.list(query)
+            .into_iter()
+            .map(|entry| {
+                if entry.ends_with('/') {
+                    return entry;
+                }
+                let hint = std::fs::metadata(self.root.join(&entry))
+                    .ok()
+                    .map(|meta| format_token_hint(meta.len()))
+                    .unwrap_or_default();
+                if hint.is_empty() {
+                    entry
+                } else {
+                    format!("{entry}\t{hint}")
+                }
+            })
+            .collect()
+    }
+}
+
+/// Format a byte length into a rough token-count hint (`~420 tok`, `~3.2k tok`).
+#[must_use]
+pub fn format_token_hint(bytes: u64) -> String {
+    let tokens = bytes.saturating_add(3) / 4;
+    if tokens == 0 {
+        return String::new();
+    }
+    if tokens < 1_000 {
+        format!("~{tokens} tok")
+    } else {
+        let tenths = (tokens * 10) / 1_000;
+        format!("~{}.{}k tok", tenths / 10, tenths % 10)
+    }
 }
 
 /// Walk one directory, and its children while there is room and depth left.

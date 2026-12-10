@@ -56,7 +56,7 @@ pub(super) async fn direct(app: &mut App, to: &mpsc::Sender<UiCommand>, command:
 
 /// Point the screen at the next agent along, and tell the connection loop where to dial. `own` is
 /// this session's own socket, which the app does not hold; `held` is what arrived for *this* session
-/// while the screen was elsewhere (see [`ours`]), and is let go the moment we are back.
+/// while the screen was elsewhere, and is let go the moment we are back.
 pub(super) async fn walk(
     app: &mut App,
     forward: bool,

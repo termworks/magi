@@ -277,6 +277,10 @@ pub(super) fn describe_grant(grant: &Grant) -> String {
     match &grant.scope {
         Scope::Directory { path } => format!("{} {path}", grant.verb),
         Scope::Program { program } => format!("{} `{program}`", grant.verb),
+        Scope::Command {
+            program,
+            subcommand,
+        } => format!("{} `{program} {subcommand}`", grant.verb),
         Scope::Anything => format!("{} anything", grant.verb),
         Scope::Once | Scope::Exact => grant.verb.clone(),
     }
@@ -308,6 +312,15 @@ pub fn render_lua(report: &Report) -> String {
                     out.push_str(&format!(
                         "  {{ verb = {:?}, program = {:?} }},\n",
                         grant.verb, program
+                    ));
+                }
+                Scope::Command {
+                    program,
+                    subcommand,
+                } => {
+                    out.push_str(&format!(
+                        "  {{ verb = {:?}, program = {:?}, subcommand = {:?} }},\n",
+                        grant.verb, program, subcommand
                     ));
                 }
                 Scope::Anything => {

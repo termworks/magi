@@ -34,6 +34,42 @@ pub(crate) fn worker(root: &Path) -> std::io::Result<tokio::process::Command> {
     Ok(command.into())
 }
 
+/// Run a short-lived helper program tied to casper's lifetime and capture its output.
+pub(crate) fn run_tied(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&Path>,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> std::io::Result<std::process::Output> {
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    crate::tied::running(&mut command, Vec::new());
+    command.output()
+}
+
+/// Spawn a long-lived stdio helper (e.g. an LSP server) tied to casper's lifetime.
+pub(crate) fn spawn_stdio(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+) -> std::io::Result<std::process::Child> {
+    let mut command = std::process::Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    crate::tied::running(&mut command, Vec::new());
+    command.spawn()
+}
+
 pub(crate) fn native_file_worker() -> std::io::Result<Prepared> {
     let program = std::env::current_exe()?;
     let program = program

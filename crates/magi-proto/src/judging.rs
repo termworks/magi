@@ -10,8 +10,12 @@ pub enum Mode {
     /// The person, every time.
     #[default]
     Ask,
+    /// Read-only exploration and planning: writes are refused.
+    Plan,
     /// The person, except for writes inside the session's directory.
     Edits,
+    /// Edits inside this directory run against a shadow checkpoint for end-of-turn diff review.
+    Architect,
     /// A second model, shown what the person asked for and the action, never a tool's output.
     Auto,
     /// Nobody: what would have been asked is refused. For a run nobody is watching.
@@ -19,13 +23,22 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub const ALL: [Self; 4] = [Self::Ask, Self::Edits, Self::Auto, Self::Locked];
+    pub const ALL: [Self; 6] = [
+        Self::Ask,
+        Self::Plan,
+        Self::Edits,
+        Self::Architect,
+        Self::Auto,
+        Self::Locked,
+    ];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Ask => "ask",
+            Self::Plan => "plan",
             Self::Edits => "edits",
+            Self::Architect => "architect",
             Self::Auto => "auto",
             Self::Locked => "locked",
         }
@@ -42,8 +55,10 @@ impl Mode {
     #[must_use]
     pub const fn next(self) -> Self {
         match self {
-            Self::Ask => Self::Edits,
-            Self::Edits => Self::Auto,
+            Self::Ask => Self::Plan,
+            Self::Plan => Self::Edits,
+            Self::Edits => Self::Architect,
+            Self::Architect => Self::Auto,
             Self::Auto | Self::Locked => Self::Ask,
         }
     }
@@ -185,7 +200,7 @@ mod tests {
     #[test]
     fn cycling_never_lands_on_locked_and_always_comes_back_to_ask() {
         let mut mode = Mode::Ask;
-        for _ in 0..3 {
+        for _ in 0..5 {
             mode = mode.next();
             assert_ne!(mode, Mode::Locked);
         }

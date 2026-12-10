@@ -148,43 +148,7 @@ pub fn for_session() -> Result<Option<Loaded>, LuaError> {
 
 /// Acknowledge every installed package, so it may run. Nothing installed is not an error.
 pub fn acknowledge(how: crate::verbs::As) {
-    let refuse = |why: &str| {
-        if how.framed() {
-            crate::verbs::say(&magi_ipc::family::Reply::refused(why), how);
-        } else {
-            eprintln!("magi: {why}");
-        }
-    };
-    let Some(dir) = config_dir() else {
-        refuse("no configuration directory to write a manifest in");
-        return;
-    };
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let files = discovered::installed(&magi_lua::plugins::Roots::discovered(&cwd));
-    let manifest = magi_lua::acknowledged::manifest_in(&dir);
-
-    // Written even when there is nothing, because the manifest replaces rather than merges: a
-    // digest left behind would still acknowledge a package that was removed.
-    match magi_lua::acknowledged::acknowledge(&manifest, &files) {
-        Ok(taken) => {
-            if how.framed() {
-                let rows = files
-                    .iter()
-                    .map(|(path, _)| serde_json::json!({ "file": path.display().to_string() }))
-                    .collect();
-                crate::verbs::say(&magi_ipc::family::Reply::rows(rows), how);
-                return;
-            }
-            for (path, _) in &files {
-                println!("  {}", path.display());
-            }
-            match taken {
-                0 => println!("nothing installed under site/pack — the manifest is now empty"),
-                n => println!("acknowledged {n} file(s) in {}", manifest.display()),
-            }
-        }
-        Err(why) => refuse(&why.to_string()),
-    }
+    audit::acknowledge(how);
 }
 /// Whether `cwd` is under a directory the person's own `magi.trusted` names.
 fn vouched_for(config: &Config, cwd: &std::path::Path) -> bool {
@@ -295,7 +259,7 @@ pub fn catalog(loaded: &Loaded, cards: Vec<magi_proto::ask::Card>) -> magi_host:
         .unwrap_or_else(|_| magi_host::catalog::Catalog::empty())
 }
 
-/// Same as [`catalog`], validating and activating an explicit `--profile <NAME>` (or
+/// Build the session catalog, validating and activating an explicit `--profile <NAME>` (or
 /// `magi.default_profile` on top-level sessions, or `magi.agents.<role>` policy on child sessions).
 pub fn catalog_with_profile(
     loaded: &Loaded,
@@ -458,6 +422,7 @@ pub fn catalog_with_profile(
 }
 
 pub mod agents;
+pub mod audit;
 pub(crate) mod chosen;
 mod discovered;
 mod lent;

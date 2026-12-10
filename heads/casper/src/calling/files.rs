@@ -372,6 +372,26 @@ fn mutate(
         ran.said.push_str(&format!("\n{warning}"));
         ran.keep = true;
     }
+    let root = if call.cwd.is_empty() {
+        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+    } else {
+        std::path::PathBuf::from(&call.cwd)
+    };
+    let target_path = if std::path::Path::new(&path).is_absolute() {
+        std::path::PathBuf::from(&path)
+    } else {
+        root.join(&path)
+    };
+    let diags = crate::lsp::post_edit_diagnostics(&target_path, &root);
+    if !diags.is_empty() {
+        let (diag_text, diag_lines) = crate::lsp::format_diagnostics(&path, &diags);
+        ran.said.push_str(&diag_text);
+        if let Some(crate::tools::Shown::Painted { lines }) = ran.shown.as_mut() {
+            lines.extend(diag_lines);
+        } else if ran.shown.is_none() {
+            ran.shown = Some(crate::tools::Shown::Painted { lines: diag_lines });
+        }
+    }
     ran.brief.get_or_insert_with(|| {
         format!(
             "{} {path}",

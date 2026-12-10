@@ -252,18 +252,13 @@ fn the_card_lists_what_a_script_may_call_and_nothing_else() {
         "- read(path: str, limit: int = None, offset: int = None) -> str",
         "- ls(",
         "- tree(",
+        "- sese(",
+        "- lsp(",
         "- slow() -> str",
     ] {
         assert!(said.contains(listed), "{listed} missing from {said}");
     }
-    for absent in [
-        "- write(",
-        "- shell(",
-        "- sese(",
-        "- web(",
-        "- sneaky(",
-        "- execute(",
-    ] {
+    for absent in ["- write(", "- shell(", "- web(", "- sneaky(", "- execute("] {
         assert!(!said.contains(absent), "{absent} in {said}");
     }
     assert!(

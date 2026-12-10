@@ -14,6 +14,7 @@ mod ingest;
 mod init;
 mod ladder;
 mod loaded;
+mod mirror;
 mod promote;
 mod recall;
 mod receipt;
@@ -106,6 +107,8 @@ enum What {
     Export(transfer::ExportArgs),
     /// Read back what `export` wrote.
     Import(transfer::ImportArgs),
+    /// Export or import a git-syncable Markdown mirror of asserted memories.
+    Mirror(mirror::Args),
     /// Fit the ranking policy from this store's ledger, and say whether to believe it.
     Train(train::Args),
     /// Write what a learned policy could be trained on. Explicit, and never automatic.
@@ -242,6 +245,7 @@ fn dispatch(cli: &Cli) -> anyhow::Result<()> {
         Some(What::Decay(args)) => decay::run(where_, &scope, &tool, args, &loaded),
         Some(What::Export(args)) => transfer::export(where_, &scope, &tool, args),
         Some(What::Import(args)) => transfer::import(where_, &scope, &tool, args),
+        Some(What::Mirror(args)) => mirror::run(where_, &scope, &tool, args, floors.inject),
         Some(What::Train(args)) => train::run(where_, &scope, &tool, args),
         Some(What::Dataset(args)) => trace::dataset(where_, &scope, &tool, args),
         Some(What::Relate(args)) => relate::run(where_, &scope, &tool, args),

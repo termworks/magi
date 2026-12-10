@@ -71,7 +71,9 @@ const SLIDER: usize = 34;
 fn does(mode: Mode) -> &'static str {
     match mode {
         Mode::Ask => "you are asked about anything no rule allows",
+        Mode::Plan => "read-only planning; writes are refused until you switch modes",
         Mode::Edits => "edits in this directory go ahead; you are asked about the rest",
+        Mode::Architect => "edits run against a shadow checkpoint with end-of-turn diff review",
         Mode::Auto => "a second model decides, and you are asked when it cannot",
         Mode::Locked => "anything no rule allows is refused, not asked about",
     }

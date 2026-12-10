@@ -35,6 +35,14 @@ enum RequestOp {
         id: String,
         body: UiCommand,
     },
+    PushEvent {
+        id: String,
+        #[serde(default)]
+        source: String,
+        text: String,
+        #[serde(default)]
+        wake: bool,
+    },
     SubscribeAll {
         #[serde(default)]
         deltas: bool,
@@ -140,6 +148,47 @@ async fn handle_client(stream: UnixStream, state: UnixState) -> std::io::Result<
                             serde_json::json!({ "ok": true, "session": info }),
                         )
                         .await?;
+                    }
+                    Err(why) => {
+                        write_reply(
+                            &mut write_half,
+                            req_id,
+                            serde_json::json!({ "ok": false, "error": why }),
+                        )
+                        .await?;
+                    }
+                }
+            }
+            RequestOp::PushEvent {
+                id,
+                source,
+                text,
+                wake,
+            } => {
+                let Some(info) = state.hub.resolve(&id).await else {
+                    write_reply(
+                        &mut write_half,
+                        req_id,
+                        serde_json::json!({ "ok": false, "error": "session not found" }),
+                    )
+                    .await?;
+                    continue;
+                };
+                let who = if source.trim().is_empty() {
+                    "external".to_owned()
+                } else {
+                    source
+                };
+                let cmd = UiCommand::Arrived {
+                    who,
+                    kin: "push".to_owned(),
+                    sort: if wake { "attention" } else { "note" }.to_owned(),
+                    text,
+                };
+                match sessions::send_one(Path::new(&info.socket), cmd, false).await {
+                    Ok(_) => {
+                        write_reply(&mut write_half, req_id, serde_json::json!({ "ok": true }))
+                            .await?;
                     }
                     Err(why) => {
                         write_reply(

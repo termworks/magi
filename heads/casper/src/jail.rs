@@ -28,6 +28,7 @@ pub use command::workflow;
 #[cfg(test)]
 pub(crate) use command::workflow_test_shell;
 pub(crate) use command::{WORKFLOW_BINDING, WorkflowBinding};
+pub(crate) use command::{run_tied, spawn_stdio};
 
 pub(crate) fn file_registry_path() -> PathBuf {
     Path::new("/var/tmp").join(format!(

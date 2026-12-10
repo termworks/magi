@@ -1,6 +1,11 @@
 //! Per-prompt repeated-failure admission and source-ordered duplicate dispatch.
 
-use magi_core::PendingCall;
+use crate::session::Session;
+use magi_core::{
+    EditTransition, PendingCall, StallDetector, StallSignal, ToolOutcome, hash_snippet,
+};
+use magi_model::StopReason;
+use magi_proto::{AgentStatus, Entry, MessageId};
 use magi_tools::{Cancel, Ops, Output, Prepared, Registry};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -19,6 +24,13 @@ type Key = [u8; 32];
 pub(super) struct Progress {
     failures: BTreeMap<Key, Failure>,
     stopped: Option<&'static str>,
+    stall: StallDetector,
+    round_outcomes: Vec<RecordedOutcome>,
+}
+
+struct RecordedOutcome {
+    is_error: bool,
+    edit: Option<(String, u64, u64)>,
 }
 
 struct Failure {
@@ -69,7 +81,13 @@ impl Progress {
         Ok(())
     }
 
-    pub(super) fn completed(&mut self, completion: Option<Completion>, output: &Output) {
+    pub(super) fn completed(
+        &mut self,
+        completion: Option<Completion>,
+        call: &PendingCall,
+        output: &Output,
+    ) {
+        self.record_outcome(call, output);
         let Some(Completion { key, evidence }) = completion else {
             return;
         };
@@ -189,6 +207,118 @@ impl Progress {
             _ => (Output::error(self.stopped.unwrap_or(CANCELLED)), None),
         }
     }
+
+    fn record_outcome(&mut self, call: &PendingCall, output: &Output) {
+        let edit = if !output.is_error && call.name == "edit" {
+            magi_tools::repair::arguments(&call.arguments)
+                .ok()
+                .and_then(|args| {
+                    let path = args.get("path")?.as_str()?.to_owned();
+                    let old = args.get("old")?.as_str()?;
+                    let new = args.get("new")?.as_str()?;
+                    Some((path, hash_snippet(old), hash_snippet(new)))
+                })
+        } else {
+            None
+        };
+        self.round_outcomes.push(RecordedOutcome {
+            is_error: output.is_error,
+            edit,
+        });
+    }
+
+    /// Evaluate stall conditions across the completed tool round and reset round buffer.
+    pub(super) fn finish_round(&mut self) -> StallSignal {
+        let outcomes = std::mem::take(&mut self.round_outcomes);
+        let borrowed: Vec<ToolOutcome<'_>> = outcomes
+            .iter()
+            .map(|item| ToolOutcome {
+                is_error: item.is_error,
+                edit: item
+                    .edit
+                    .as_ref()
+                    .map(|(path, old_hash, new_hash)| EditTransition {
+                        path: path.as_str(),
+                        old_hash: *old_hash,
+                        new_hash: *new_hash,
+                    }),
+            })
+            .collect();
+        self.stall.observe_round(&borrowed)
+    }
+
+    /// Emit stall events, queue a nudge, or end the turn when a guard stops progress.
+    /// Returns `true` if the turn has been stopped.
+    pub(super) async fn settle_round(
+        &mut self,
+        session: &tokio::sync::Mutex<Session>,
+        registry: &Registry,
+        round: u32,
+        stall_nudge: &mut Option<String>,
+    ) -> Result<bool, crate::HostError> {
+        if let Some(why) = self.stopped() {
+            registry.saw(&magi_tools::Event::Stalled {
+                reason: "repeated_failure",
+                rounds: round,
+                stopped: true,
+            });
+            end_stalled(session, "no-progress", why.to_owned()).await?;
+            return Ok(true);
+        }
+        match self.finish_round() {
+            StallSignal::None => Ok(false),
+            StallSignal::Nudge {
+                reason,
+                rounds,
+                guidance,
+            } => {
+                registry.saw(&magi_tools::Event::Stalled {
+                    reason,
+                    rounds,
+                    stopped: false,
+                });
+                let _ = session.lock().await.commit(Entry::Notice {
+                    text: guidance.clone(),
+                });
+                *stall_nudge = Some(guidance);
+                Ok(false)
+            }
+            StallSignal::Stop {
+                reason,
+                rounds,
+                message,
+            } => {
+                registry.saw(&magi_tools::Event::Stalled {
+                    reason,
+                    rounds,
+                    stopped: true,
+                });
+                end_stalled(session, "stall", message).await?;
+                Ok(true)
+            }
+        }
+    }
+}
+
+/// Commit a terminal error assistant entry when a stall guard stops the turn.
+async fn end_stalled(
+    session: &tokio::sync::Mutex<Session>,
+    prefix: &str,
+    message: String,
+) -> Result<(), crate::HostError> {
+    let mut held = session.lock().await;
+    let id = MessageId::new(format!("{prefix}-{}", held.cursor().next().0));
+    held.commit(Entry::Assistant {
+        id,
+        text: String::new(),
+        thinking: String::new(),
+        stop_reason: Some(StopReason::Error),
+        error: Some(message),
+        signatures: magi_proto::Signatures::default(),
+        usage: magi_proto::Usage::default(),
+    })?;
+    held.set_status(AgentStatus::Idle);
+    Ok(())
 }
 
 fn fingerprint(name: &str, arguments: &str) -> Option<Key> {

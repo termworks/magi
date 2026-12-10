@@ -270,6 +270,7 @@ fn main() -> std::process::ExitCode {
             )
         }
         "grammar" => say(how, &casper::grammars::verb(&args)),
+        "checkpoint" => say(how, &casper::checkpoint::verb(&args)),
         "run" => {
             if args.iter().any(|arg| arg == "--mcp-read-render") {
                 let reply = match casper::mcp::render_input(std::io::stdin().lock()) {

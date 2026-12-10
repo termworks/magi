@@ -129,6 +129,7 @@ fn every_declared_setting_is_read_by_something() {
         "load",
         "output_bytes",
         "web",
+        "lsp",
         "mcp_servers",
         "mcp_catalog",
         "mcp_discovery_errors",
@@ -156,4 +157,26 @@ fn supplied_mcp_catalog_and_diagnostics_change_the_manual() {
     );
     assert!(reply.contains("mcp__fixture__inspect"), "{reply}");
     assert!(reply.contains("fixture connection unavailable"), "{reply}");
+}
+
+#[test]
+fn lsp_setting_configures_the_language_server_command() {
+    let unconfigured = with(
+        "",
+        &["run"],
+        Some(r#"{"tool":"lsp","args":{"action":"diagnostics","path":"src/lib.rs"}}"#),
+    );
+    assert!(
+        unconfigured.contains("no LSP server configured"),
+        "{unconfigured}"
+    );
+    let configured = with(
+        r#"{"lsp":{"rust":["/nonexistent-casper-lsp-server"]}}"#,
+        &["run"],
+        Some(r#"{"tool":"lsp","args":{"action":"diagnostics","path":"src/lib.rs"}}"#),
+    );
+    assert!(
+        configured.contains("failed to start LSP `/nonexistent-casper-lsp-server`"),
+        "{configured}"
+    );
 }

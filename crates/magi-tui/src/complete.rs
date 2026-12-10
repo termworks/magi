@@ -84,13 +84,29 @@ pub fn commands() -> Vec<Candidate> {
         (":trace", "what this session has done, as it happened"),
         (":context", "what the last request was built from, and why"),
         (":agents", "the run's agents, as a tree"),
-        (":rewind", "undo the last exchange, or :rewind N"),
+        (
+            ":diff",
+            "show cumulative working-tree diff since the last checkpoint",
+        ),
+        (
+            ":rewind",
+            "undo the last exchange, :rewind N, or :rewind files [N]",
+        ),
+        (":summarize", "ask balthasar for a summary checkpoint now"),
+        (":dream", "run background memory consolidation in balthasar"),
+        (
+            ":learn",
+            "draft a reusable SKILL.md workflow from this session",
+        ),
         (":think", "how much reasoning to ask for"),
         (
             ":profile",
             "switch active session profile, or :profile <name>",
         ),
-        (":mode", "switch who is asked: ask, edits, auto or locked"),
+        (
+            ":mode",
+            "switch who is asked: ask, plan, edits, architect, auto or locked",
+        ),
         (
             ":permission",
             "who is asked about what no rule allows, and on what terms",
@@ -206,17 +222,28 @@ pub fn resolve_all(
     // `src/main.rs` is not -- and the needle has to be the same shape as what it is matched against.
     let (kind, offered, sigil_in_value) = match token.trigger {
         crate::trigger::Trigger::Command => (Kind::Command, commands(), true),
-        crate::trigger::Trigger::File => (
-            Kind::Path,
-            list_paths(&token.query)
-                .into_iter()
-                .map(|value| Candidate {
-                    value,
-                    detail: String::new(),
-                })
-                .collect(),
-            false,
-        ),
+        crate::trigger::Trigger::File => {
+            if token.query.contains(':') {
+                return None;
+            }
+            (
+                Kind::Path,
+                list_paths(&token.query)
+                    .into_iter()
+                    .map(|raw| match raw.split_once('\t') {
+                        Some((value, detail)) => Candidate {
+                            value: value.to_owned(),
+                            detail: detail.to_owned(),
+                        },
+                        None => Candidate {
+                            value: raw,
+                            detail: String::new(),
+                        },
+                    })
+                    .collect(),
+                false,
+            )
+        }
         crate::trigger::Trigger::Instance => (
             Kind::Instance,
             list_instances(&token.query)

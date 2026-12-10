@@ -41,6 +41,10 @@ pub struct App {
     pub profile: Option<String>,
     pub profiles: Vec<(String, String)>,
     pub plugin_status: Option<String>,
+    /// Queued mid-turn steering messages waiting on the session host.
+    pub steering: Vec<String>,
+    /// Output from local `!cmd` inline shell calls staged to attach on the next turn.
+    pub inline_shell_context: Option<String>,
     /// Which provider serves the model, by routing tag, as chosen on its card; `None` is the router's.
     pub provider: Option<String>,
     /// Which model answered each finished turn, as it was when the turn ended.
@@ -192,6 +196,8 @@ impl App {
             profile: None,
             profiles: Vec::new(),
             plugin_status: None,
+            steering: Vec::new(),
+            inline_shell_context: None,
             provider: None,
             turn_models: std::collections::HashMap::new(),
             model_reasons: false,
@@ -294,6 +300,13 @@ impl App {
             .iter()
             .flatten()
             .any(|at| at.elapsed().as_secs_f32() < WINDOW_SECS)
+    }
+
+    /// Active filter query when a text-filterable picker is open.
+    #[must_use]
+    pub fn picker_query(&self) -> Option<&str> {
+        let picker = self.overlay.as_ref()?.list()?;
+        (!picker.quick_keys() && picker.asking().is_none()).then(|| picker.query())
     }
 
     /// True while any visual element requires continuous animation frames.

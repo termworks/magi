@@ -66,6 +66,14 @@ pub fn needs() -> Vec<Need> {
             default: None,
         },
         Need {
+            name: "lsp".into(),
+            kind: Kind::Table,
+            about: "language server commands keyed by language or extension for diagnostics and symbol queries"
+                .into(),
+            required: false,
+            default: None,
+        },
+        Need {
             name: "tools".to_owned(),
             kind: Kind::Table,
             about: "per tool, by name: `{ dino = { off = true }, shell = { hidden = true } }`. \

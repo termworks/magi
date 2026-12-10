@@ -66,6 +66,7 @@ impl App {
                 self.profile = None;
                 self.profiles.clear();
                 self.plugin_status = None;
+                self.steering.clear();
                 if self.picking == Some(Picking::Profile) {
                     self.overlay = None;
                     self.picking = None;
@@ -282,6 +283,9 @@ impl App {
             }
             HarnessEvent::PluginStatus { text, .. } => {
                 self.plugin_status = text;
+            }
+            HarnessEvent::SteeringQueued { queued } => {
+                self.steering = queued;
             }
             HarnessEvent::ModelChanged {
                 model, thinking, ..

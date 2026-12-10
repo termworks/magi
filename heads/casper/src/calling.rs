@@ -20,6 +20,7 @@ pub fn loaded() -> Result<Engine, String> {
 fn load(declarations_only: bool) -> Result<Engine, String> {
     let configuration = Some(serde_json::json!({
         "web":crate::setup::told("web"),
+        "lsp":crate::setup::told("lsp"),
         "mcp_servers":crate::setup::told("mcp_servers"),
         "tools":crate::setup::told("tools"),
         "mcp_discovery_errors":crate::setup::told("mcp_discovery_errors"),
@@ -31,6 +32,7 @@ fn load(declarations_only: bool) -> Result<Engine, String> {
         Engine::with_configuration(configuration)
     };
     engine.lend("python", python);
+    engine.lend("lsp_query", lsp_query);
 
     // The declarations are installed files, not strings in the binary, and the directory is named
     // rather than searched: a relative `config/` would load whichever checkout the working
@@ -178,8 +180,12 @@ fn perform(call: &Call, inside: Option<&str>, trace: &mut observing::Trace) -> R
         crate::noted!("run: {} refused: no such tool", call.tool);
         return Err(format!("no such tool: {}", call.tool));
     };
-    // What the model reads is capped; what the person is shown is not.
-    ran.said = crate::setup::bounded(ran.said);
+    // Redact accidental secret leaks and cap what the model reads.
+    let (cleaned, leaked) = crate::secrets::redact_leaks(&ran.said);
+    if !leaked.is_empty() {
+        crate::noted!("secrets: redacted {} from {}", leaked.join(", "), call.tool);
+    }
+    ran.said = crate::setup::bounded(cleaned);
     crate::noted!(
         "run: {}{} jailed={} → {} in {}ms, {} bytes; brief {} bytes, back {} bytes, keep={}",
         crate::noted::command(&call.tool, arguments(&call.args)),
@@ -290,6 +296,44 @@ fn python(ctx: luna::Context<'_>) -> Callback<'_> {
             serde_json::json!({ "said": format!("the result cannot be described: {why}"), "failed": true })
         });
         stack.replace(ctx, crate::lua::convert::lua_from_json(ctx, &ran));
+        Ok(CallbackReturn::Return)
+    })
+}
+
+/// `casper.lsp_query(action, path, line, col)`: query a configured language server.
+fn lsp_query(ctx: luna::Context<'_>) -> Callback<'_> {
+    Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
+        let (action, path, line, col): (Value, Value, Value, Value) = stack.consume(ctx)?;
+        let action = match action {
+            Value::String(s) => String::from_utf8_lossy(s.as_bytes()).into_owned(),
+            _ => "diagnostics".to_owned(),
+        };
+        let path = match path {
+            Value::String(s) => String::from_utf8_lossy(s.as_bytes()).into_owned(),
+            _ => String::new(),
+        };
+        let line = match line {
+            Value::Integer(n) if n > 0 => u64::try_from(n).unwrap_or(1),
+            Value::Number(n) if n > 0.0 => n as u64,
+            _ => 1,
+        };
+        let col = match col {
+            Value::Integer(n) if n > 0 => u64::try_from(n).unwrap_or(1),
+            Value::Number(n) if n > 0.0 => n as u64,
+            _ => 1,
+        };
+        let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let full = if std::path::Path::new(&path).is_absolute() {
+            std::path::PathBuf::from(&path)
+        } else {
+            root.join(&path)
+        };
+        let configured = crate::setup::told("lsp");
+        let reply = match crate::lsp::query(&action, &full, line, col, &root, configured) {
+            Ok(data) => serde_json::json!({ "ok": true, "data": data }),
+            Err(why) => serde_json::json!({ "ok": false, "error": why }),
+        };
+        stack.replace(ctx, crate::lua::convert::lua_from_json(ctx, &reply));
         Ok(CallbackReturn::Return)
     })
 }

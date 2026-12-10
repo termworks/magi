@@ -161,6 +161,23 @@ fn report() -> String {
     for (role, program) in crate::config::roles::filled(&loaded) {
         row(&mut out, &role, &sibling(&role, &program));
     }
+
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let audit = crate::config::audit::audit_workspace(&cwd);
+    heading(&mut out, "audit");
+    if audit.is_empty() {
+        row(&mut out, "packs & skills", "clean");
+    } else {
+        for (path, findings) in audit {
+            for finding in findings {
+                row(
+                    &mut out,
+                    finding.rule,
+                    &format!("{} — {}", path.display(), finding.detail),
+                );
+            }
+        }
+    }
     out
 }
 

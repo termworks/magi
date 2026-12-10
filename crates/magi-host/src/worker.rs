@@ -547,6 +547,13 @@ async fn declare(session: &Arc<Mutex<Session>>, backend: &Backend, ops: &dyn mag
                 command: program.clone(),
                 program: program.clone(),
             },
+            magi_proto::permit::Scope::Command {
+                program,
+                subcommand,
+            } => magi_proto::permit::Action::Run {
+                command: format!("{program} {subcommand}"),
+                program: program.clone(),
+            },
             magi_proto::permit::Scope::Directory { path } => match need.verb.as_str() {
                 "write" => magi_proto::permit::Action::Write { path: path.clone() },
                 "reach" => magi_proto::permit::Action::Network { host: path.clone() },

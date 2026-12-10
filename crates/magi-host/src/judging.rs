@@ -150,6 +150,8 @@ impl Standing {
     }
 }
 
+type ActionCheck = Arc<dyn Fn(&Action) -> bool + Send + Sync>;
+
 /// The approver a session's tools reach: rules, then the mode, then whoever the mode names.
 pub struct Judged {
     person: Arc<dyn magi_tools::approve::Approver>,
@@ -162,6 +164,7 @@ pub struct Judged {
     refused: Mutex<std::collections::BTreeMap<String, String>>,
     notice: Box<dyn Fn(String) + Send + Sync>,
     unattended_judge: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    standing_allows: Option<ActionCheck>,
 }
 
 impl Judged {
@@ -183,7 +186,14 @@ impl Judged {
             refused: Mutex::new(std::collections::BTreeMap::new()),
             notice,
             unattended_judge: None,
+            standing_allows: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_standing_allows(mut self, predicate: ActionCheck) -> Self {
+        self.standing_allows = Some(predicate);
+        self
     }
 
     #[must_use]
@@ -288,6 +298,10 @@ impl Judged {
 fn of(scope: &Scope) -> String {
     match scope {
         Scope::Program { program } => format!("`{program}`"),
+        Scope::Command {
+            program,
+            subcommand,
+        } => format!("`{program} {subcommand}`"),
         Scope::Directory { path } => format!("under {path}"),
         Scope::Anything => "anything".to_owned(),
         Scope::Once | Scope::Exact => "this".to_owned(),
@@ -349,11 +363,19 @@ impl magi_tools::approve::Approver for Judged {
                  Carry on with what is allowed."
                     .to_owned(),
             )),
+            Mode::Plan if matches!(action, Action::Write { .. }) => observing::decided(
+                PolicyDecision::LockedDenied {},
+                self.refuse(
+                    action,
+                    "Plan mode is read-only: writes are refused. Propose your plan and let the user switch modes before editing.".to_owned(),
+                ),
+            ),
+            _ if self.standing_allows.as_ref().is_some_and(|f| f(action)) => Self::once(),
             Mode::Auto => self.automatically(tool, action),
-            Mode::Edits if self.an_edit_here(action) => observing::decided(PolicyDecision::LocalAllowed { mode: LocalPolicy::Edits }, Self::once()),
+            Mode::Edits | Mode::Architect if self.an_edit_here(action) => observing::decided(PolicyDecision::LocalAllowed { mode: LocalPolicy::Edits }, Self::once()),
             // The person decides, with the second model's view beside the question when there is
             // one: a long command is read for them, not decided for them.
-            mode @ (Mode::Ask | Mode::Edits) => {
+            mode @ (Mode::Ask | Mode::Plan | Mode::Edits | Mode::Architect) => {
                 if self.unattended_judge.as_ref().is_some_and(|f| f()) {
                     return self.automatically(tool, action);
                 }
@@ -396,7 +418,10 @@ impl Judged {
                 .chain(&self.rules.ask)
                 .chain(&overlay.deny)
                 .chain(&overlay.ask)
-                .any(|rule| rule.verb == "run" && matches!(rule.scope, Scope::Program { .. }))
+                .any(|rule| {
+                    rule.verb == "run"
+                        && matches!(rule.scope, Scope::Program { .. } | Scope::Command { .. })
+                })
     }
 }
 

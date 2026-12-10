@@ -206,6 +206,57 @@ async fn route_rest(
                 }
             }
         }
+        ("POST", ["v1", "sessions", id, "push"]) => {
+            let Some(info) = state.hub.resolve(id).await else {
+                return write_json(
+                    stream,
+                    404,
+                    cors,
+                    &serde_json::json!({ "error": "not found" }),
+                )
+                .await;
+            };
+            #[derive(serde::Deserialize)]
+            struct PushBody {
+                #[serde(default = "default_push_source")]
+                source: String,
+                text: String,
+                #[serde(default)]
+                wake: bool,
+            }
+            fn default_push_source() -> String {
+                "external".to_owned()
+            }
+            let parsed: Result<PushBody, _> = serde_json::from_slice(&req.body);
+            match parsed {
+                Ok(body) => {
+                    let cmd = UiCommand::Arrived {
+                        who: body.source,
+                        kin: "push".to_owned(),
+                        sort: if body.wake { "attention" } else { "note" }.to_owned(),
+                        text: body.text,
+                    };
+                    match sessions::send_one(Path::new(&info.socket), cmd, false).await {
+                        Ok(_) => {
+                            write_json(stream, 200, cors, &serde_json::json!({ "ok": true })).await
+                        }
+                        Err(why) => {
+                            write_json(stream, 502, cors, &serde_json::json!({ "error": why }))
+                                .await
+                        }
+                    }
+                }
+                Err(why) => {
+                    write_json(
+                        stream,
+                        400,
+                        cors,
+                        &serde_json::json!({ "error": format!("invalid json: {why}") }),
+                    )
+                    .await
+                }
+            }
+        }
         ("POST", ["v1", "sessions", id, "command"]) => {
             let Some(info) = state.hub.resolve(id).await else {
                 return write_json(

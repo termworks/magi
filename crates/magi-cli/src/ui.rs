@@ -43,26 +43,29 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, footer_data: &FooterData) -> u
     let scrolled = !app.scrollback.is_following();
     let more_rows = 1;
 
-    // The menu goes inside the box, so there is no second region under it. It may not take the
-    // whole screen: one row of transcript stays.
-    let around = metric::footer_rows() + more_rows + 1;
-    // The box wears the usage, cut to a third of the width first — the strip is reserved on every
-    // row, so anything long here takes the whole prompt with it. See `magi_tui::corner`.
-    let badge = docking::badge(app, app.corner.fitted(footer_data, area.width));
-    let text_rows = prompt::text_rows(&app.editor, rows, area.width, &badge);
-    let room = usize::from(rows.saturating_sub(around)).saturating_sub(text_rows + 3);
-    // The same number the menu is cut to: a surface is drawn in the menu's slot.
-    let granted = u16::try_from(room).unwrap_or(u16::MAX);
-    // Keyed on what is open, so a permission ask after a model list is a second opening.
     app.landing
         .showing(app.overlay.as_ref().map(magi_tui::overlay::Overlay::key));
-    // Rows a tool is holding go inside the box, where a picker, a permission and a completion
-    // already go. It wins over an overlay, because a surface has the keyboard while it is up.
-    // Only a surface drawn in the prompt takes the menu's slot; one that asked for the float is
-    // drawn there instead, further down.
     let in_prompt = app
         .holding()
         .filter(|held| held.place == magi_proto::tooling::Place::Prompt);
+    let filter_editor = app
+        .picker_query()
+        .filter(|_| in_prompt.is_none())
+        .map(|query| {
+            let mut ed = magi_tui::Editor::new();
+            ed.insert_str(query);
+            ed
+        });
+    let around = metric::footer_rows() + more_rows + 1;
+    let badge = docking::badge(app, app.corner.fitted(footer_data, area.width));
+    let text_rows = prompt::text_rows(
+        filter_editor.as_ref().unwrap_or(&app.editor),
+        rows,
+        area.width,
+        &badge,
+    );
+    let room = usize::from(rows.saturating_sub(around)).saturating_sub(text_rows + 3);
+    let granted = u16::try_from(room).unwrap_or(u16::MAX);
     let mut menu = match in_prompt {
         Some(held) if !held.drawn.is_empty() => {
             magi_tui::painted::lines(&held.drawn, ratatui::style::Style::default())
@@ -87,7 +90,15 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, footer_data: &FooterData) -> u
         .pane
         .as_ref()
         .is_some_and(|open| open.title == app.corner.opens());
-    let saying = if effort.is_empty() {
+    let saying = if filter_editor.is_some() {
+        magi_tui::tease::Saying {
+            text: "type to filter…",
+            badge: &badge,
+            badge_open,
+            mode: magi_tui::vim::Mode::Insert,
+            ..Default::default()
+        }
+    } else if effort.is_empty() {
         magi_tui::tease::Saying {
             badge: &badge,
             badge_open,
@@ -105,7 +116,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, footer_data: &FooterData) -> u
         }
     };
     let mut prompt_lines = prompt::render(
-        &app.editor,
+        filter_editor.as_ref().unwrap_or(&app.editor),
         area.width,
         rows,
         app.scan_tick(),
@@ -121,9 +132,11 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, footer_data: &FooterData) -> u
     // Above the box: the transcript and its edge rules, and nothing else. Below it: one row, which
     // the footer draws.
     let docked = docking::lines(app, area.width);
-    let [live_area, dock_area, prompt_area, footer_area] = Layout::vertical([
+    let steer_rows = u16::from(!app.steering.is_empty());
+    let [live_area, dock_area, steer_area, prompt_area, footer_area] = Layout::vertical([
         Constraint::Min(0),
         Constraint::Length(docking::rows(&docked)),
+        Constraint::Length(steer_rows),
         Constraint::Length(prompt_rows),
         Constraint::Length(metric::footer_rows()),
     ])
@@ -193,6 +206,39 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, footer_data: &FooterData) -> u
     frame.render_widget(Paragraph::new(view), anchored);
     scrollbar::draw(frame, &app.scrollback, live_area);
     docking::draw(frame, app, dock_area, docked, lit.as_ref());
+    if !app.steering.is_empty() && steer_area.height > 0 {
+        let count = app.steering.len();
+        let preview = app
+            .steering
+            .last()
+            .map(String::as_str)
+            .unwrap_or_default()
+            .replace('\n', " ");
+        let max_chars = usize::from(steer_area.width).saturating_sub(32);
+        let clipped: String = if preview.chars().count() > max_chars && max_chars > 1 {
+            format!(
+                "{}…",
+                preview.chars().take(max_chars - 1).collect::<String>()
+            )
+        } else {
+            preview
+        };
+        let pill = ratatui::text::Line::from(vec![
+            ratatui::text::Span::styled(
+                format!(" ↳ queued ({count}): "),
+                ratatui::style::Style::default().fg(magi_tui::colour::accent()),
+            ),
+            ratatui::text::Span::styled(
+                clipped,
+                ratatui::style::Style::default().fg(magi_tui::colour::muted()),
+            ),
+            ratatui::text::Span::styled(
+                " · esc to edit",
+                ratatui::style::Style::default().fg(magi_tui::colour::dim()),
+            ),
+        ]);
+        frame.render_widget(Paragraph::new(pill), steer_area);
+    }
     if above && live_area.y > area.y {
         frame.render_widget(
             Paragraph::new(status::more(area.width)),
@@ -380,18 +426,29 @@ pub fn draw(frame: &mut Frame<'_>, app: &mut App, footer_data: &FooterData) -> u
         ));
         return granted;
     }
-    place_hardware_cursor(frame, app, prompt_area, rows, &badge);
+    place_hardware_cursor(
+        frame,
+        filter_editor.as_ref().unwrap_or(&app.editor),
+        prompt_area,
+        rows,
+        &badge,
+    );
     granted
 }
 
 /// Park the terminal cursor on the same cell the inverted block is drawn on. The visible cursor is
 /// the inverted cell; an IME window and a screen reader both follow the hardware one.
-fn place_hardware_cursor(frame: &mut Frame<'_>, app: &App, area: Rect, rows: u16, badge: &str) {
+fn place_hardware_cursor(
+    frame: &mut Frame<'_>,
+    editor: &magi_tui::Editor,
+    area: Rect,
+    rows: u16,
+    badge: &str,
+) {
     if area.height < 2 {
         return;
     }
-    // Where the caret lands once the text is folded, not where it sits in a logical line.
-    let (cursor_row, cursor_col) = fold::caret(&app.editor, area.width, badge);
+    let (cursor_row, cursor_col) = fold::caret(editor, area.width, badge);
     let visible = prompt::visible_rows(rows);
     let offset = cursor_row.saturating_sub(visible.saturating_sub(1));
 
@@ -577,79 +634,8 @@ mod continues_past_the_edge {
     }
 }
 
-/// What opens under the prompt opens *inside* it.
 #[cfg(test)]
-mod inside_the_box {
-    use super::*;
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-
-    /// A screen with `/mo` typed and the menu that opens on it.
-    fn drawn() -> Vec<String> {
-        let mut app = App::new();
-        app.modal.open_command(&mut app.editor);
-        app.editor.insert_str("mo");
-        app.refresh_completion(&|_| Vec::new());
-        assert!(app.overlay.is_some(), "the premise: `:mo` opens a menu");
-        let footer = FooterData::default();
-        let mut terminal = Terminal::new(TestBackend::new(60, 16)).expect("test terminal");
-        terminal
-            .draw(|frame| {
-                draw(frame, &mut app, &footer);
-            })
-            .expect("draw");
-        terminal
-            .backend()
-            .buffer()
-            .content
-            .chunks(60)
-            .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
-            .collect()
-    }
-
-    #[test]
-    fn every_row_of_the_menu_is_between_the_sides() {
-        let rows = drawn();
-        let menu: Vec<&String> = rows.iter().filter(|row| row.contains(":model")).collect();
-        assert!(!menu.is_empty(), "nothing was offered: {rows:#?}");
-        for row in menu {
-            assert!(row.starts_with('│'), "{row:?} is outside the box");
-            assert!(row.trim_end().ends_with('│'), "{row:?} is outside the box");
-        }
-    }
-
-    #[test]
-    fn a_rule_separates_the_text_from_what_it_opened() {
-        let rows = drawn();
-        let divider = rows
-            .iter()
-            .position(|row| row.starts_with('├'))
-            .expect("a divider");
-        let typed = rows
-            .iter()
-            .position(|row| row.contains(":mo "))
-            .expect("what was typed");
-        let offered = rows
-            .iter()
-            .position(|row| row.contains(":model"))
-            .expect("what it offered");
-        assert!(typed < divider && divider < offered, "{rows:#?}");
-    }
-
-    #[test]
-    fn the_box_closes_under_the_menu_rather_than_above_it() {
-        let rows = drawn();
-        let bottom = rows
-            .iter()
-            .position(|row| row.starts_with('╰'))
-            .expect("the box closes");
-        let offered = rows
-            .iter()
-            .position(|row| row.contains(":model"))
-            .expect("what it offered");
-        assert!(offered < bottom, "the menu fell out of the box: {rows:#?}");
-    }
-}
+mod inside_the_box;
 
 /// Where a surface landed, which is what a click on it is measured against — the one thing in the
 /// surface path that can be silently wrong, since nothing about the picture shows an off-by-one.

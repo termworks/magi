@@ -80,14 +80,14 @@ fn a_slash_prefixed_prompt_submits_as_a_command() {
 }
 
 #[test]
-fn enter_during_a_turn_does_nothing() {
+fn enter_during_a_turn_queues_steering() {
     let mut editor = Editor::new();
     editor.insert_str("go");
     assert_eq!(
         act(press(KeyCode::Enter, KeyModifiers::NONE), &mut editor, true),
-        Action::Ignore
+        Action::Steer("go".into())
     );
-    assert_eq!(editor.text(), "go", "the buffer survives");
+    assert_eq!(editor.text(), "", "queued text clears the buffer");
 }
 
 #[test]
@@ -442,7 +442,7 @@ fn picker_arrows_switch_tabs_and_ctrl_a_toggles_locked_models() {
         }],
         None,
     );
-    picker.tabs(vec!["all".into(), "sub".into()], 1);
+    picker.tabs(vec!["mistral".into(), "openrouter".into()], 1);
     let mut overlay = Some(picker.into());
     assert_eq!(
         handle(
@@ -458,7 +458,31 @@ fn picker_arrows_switch_tabs_and_ctrl_a_toggles_locked_models() {
     );
     assert_eq!(
         handle(
+            press(KeyCode::BackTab, KeyModifiers::SHIFT),
+            &mut editor,
+            &mut overlay,
+            &mut None,
+            20,
+            false,
+            &mut typing(),
+        ),
+        Action::Tab { forward: false }
+    );
+    assert_eq!(
+        handle(
             press(KeyCode::Right, KeyModifiers::NONE),
+            &mut editor,
+            &mut overlay,
+            &mut None,
+            20,
+            false,
+            &mut typing(),
+        ),
+        Action::Tab { forward: true }
+    );
+    assert_eq!(
+        handle(
+            press(KeyCode::Tab, KeyModifiers::NONE),
             &mut editor,
             &mut overlay,
             &mut None,

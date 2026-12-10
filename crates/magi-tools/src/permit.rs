@@ -104,6 +104,12 @@ impl Ledger {
     /// read top to bottom and the safest answer should be under the cursor.
     #[must_use]
     pub fn offers(action: &Action) -> Vec<Scope> {
+        Self::new().offers_for(action)
+    }
+
+    /// The widths to offer for `action`, omitting programs already covered by standing grants.
+    #[must_use]
+    pub fn offers_for(&self, action: &Action) -> Vec<Scope> {
         let mut out = vec![Scope::Once];
         match action {
             Action::Read { path } | Action::Write { path } => {
@@ -112,10 +118,40 @@ impl Ledger {
                     out.push(Scope::Directory { path: parent });
                 }
             }
-            Action::Run { program, .. } => {
-                out.push(Scope::Program {
-                    program: program.clone(),
-                });
+            Action::Run { program, command } => {
+                let grants = self.active_grants();
+                let uncovered = crate::bash::uncovered_commands(&grants, command);
+                if uncovered.len() == 1 {
+                    if let Some(cmd) = uncovered.into_iter().next() {
+                        if let Some(sub) = cmd.subcommand
+                            && crate::bash::is_offer_subcommand(&cmd.program, &sub)
+                        {
+                            out.push(Scope::Command {
+                                program: cmd.program.clone(),
+                                subcommand: sub,
+                            });
+                        }
+                        out.push(Scope::Program {
+                            program: cmd.program,
+                        });
+                    }
+                } else if !uncovered.is_empty() {
+                    for cmd in uncovered.into_iter().take(4) {
+                        out.push(Scope::Program {
+                            program: cmd.program,
+                        });
+                    }
+                } else if !program.is_empty() && !crate::bash::is_ambiguous(command) {
+                    let already_granted = grants.iter().any(|g| {
+                        g.verb == "run"
+                            && matches!(&g.scope, Scope::Program { program: p } if p == program)
+                    });
+                    if !already_granted {
+                        out.push(Scope::Program {
+                            program: program.clone(),
+                        });
+                    }
+                }
             }
             Action::Network { host } => {
                 out.push(Scope::Directory { path: host.clone() });
@@ -146,6 +182,16 @@ pub fn standing(action: &Action, scope: &Scope) -> Option<Grant> {
             verb,
             scope: Scope::Program {
                 program: program.clone(),
+            },
+        }),
+        Scope::Command {
+            program,
+            subcommand,
+        } => Some(Grant {
+            verb,
+            scope: Scope::Command {
+                program: program.clone(),
+                subcommand: subcommand.clone(),
             },
         }),
         Scope::Exact => match action {
@@ -336,5 +382,48 @@ mod tests {
         ledger.set_profile_grants(Vec::new());
         assert!(ledger.allows(&run("git status")));
         assert!(!ledger.allows(&run("cargo test")));
+    }
+
+    #[test]
+    fn cd_offers_program_not_path_and_compound_offers_only_uncovered_programs() {
+        let ledger = Ledger::new();
+        let cd_offers = ledger.offers_for(&run("cd /tmp/work"));
+        assert!(
+            !cd_offers.iter().any(|s| matches!(s, Scope::Command { .. })),
+            "paths are not subcommands: {cd_offers:?}"
+        );
+        assert!(cd_offers.contains(&Scope::Program {
+            program: "cd".to_owned(),
+        }));
+
+        let compound = run("cd /tmp/work && cargo test");
+        let before = ledger.offers_for(&compound);
+        assert!(before.contains(&Scope::Program {
+            program: "cd".to_owned(),
+        }));
+        assert!(before.contains(&Scope::Program {
+            program: "cargo".to_owned(),
+        }));
+
+        let with_cd = Ledger::with(vec![Grant {
+            verb: "run".to_owned(),
+            scope: Scope::Program {
+                program: "cd".to_owned(),
+            },
+        }]);
+        let after = with_cd.offers_for(&compound);
+        assert!(
+            !after.contains(&Scope::Program {
+                program: "cd".to_owned(),
+            }),
+            "already-granted cd should not be re-offered: {after:?}"
+        );
+        assert!(after.contains(&Scope::Command {
+            program: "cargo".to_owned(),
+            subcommand: "test".to_owned(),
+        }));
+        assert!(after.contains(&Scope::Program {
+            program: "cargo".to_owned(),
+        }));
     }
 }

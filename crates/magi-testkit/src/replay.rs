@@ -151,7 +151,8 @@ impl Recording {
                 | HarnessEvent::CacheFrame { .. }
                 | HarnessEvent::ProviderFrame { .. }
                 | HarnessEvent::HelperSpent { .. }
-                | HarnessEvent::MemoryAnswered { .. } => {}
+                | HarnessEvent::MemoryAnswered { .. }
+                | HarnessEvent::SteeringQueued { .. } => {}
                 HarnessEvent::MessageArrived {
                     who,
                     kin,

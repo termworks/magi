@@ -13,6 +13,10 @@ pub(super) enum Control {
     Stop,
     /// Something only the session can do.
     Send(UiCommand),
+    /// Run background sleep-time memory consolidation via balthasar.
+    Dream,
+    /// Draft a reusable workflow skill from this session for explicit user approval.
+    Learn(Option<String>),
 }
 
 /// Run a colon command locally, or turn it into a [`UiCommand`] for the session.
@@ -152,16 +156,45 @@ pub(super) fn run_command(input: &str, app: &mut App) -> Control {
             app.rename_session(name);
             Control::Continue
         }
-        ":rewind" => match input.split_whitespace().nth(1) {
-            None => Control::Send(UiCommand::Branch { keeps: None }),
-            Some(n) => match n.parse() {
-                Ok(keeps) => Control::Send(UiCommand::Branch { keeps: Some(keeps) }),
-                Err(_) => {
-                    app.show_notice(format!(":rewind takes a number, not {n:?}"));
-                    Control::Continue
-                }
-            },
-        },
+        ":diff" => Control::Send(UiCommand::DiffCheckpoint),
+        ":dream" => Control::Dream,
+        ":summarize" => Control::Send(UiCommand::SubmitPrompt {
+            text: "Summarize our goal, decisions, modified files, test status, and next steps concisely so we have a clean checkpoint.".to_owned(),
+            aside: String::new(),
+            images: Vec::new(),
+        }),
+        ":learn" => {
+            let name = input
+                .split_whitespace()
+                .nth(1)
+                .map(str::to_owned);
+            Control::Learn(name)
+        }
+        ":rewind" | ":rewind!" => {
+            let mut parts = input.split_whitespace();
+            let head = parts.next().unwrap_or_default();
+            let first = parts.next();
+            let restore_files = head == ":rewind!" || first == Some("files");
+            let num = if first == Some("files") {
+                parts.next()
+            } else {
+                first
+            };
+            match num {
+                None if restore_files => Control::Send(UiCommand::RewindFiles { keeps: None }),
+                None => Control::Send(UiCommand::Branch { keeps: None }),
+                Some(n) => match n.parse() {
+                    Ok(keeps) if restore_files => {
+                        Control::Send(UiCommand::RewindFiles { keeps: Some(keeps) })
+                    }
+                    Ok(keeps) => Control::Send(UiCommand::Branch { keeps: Some(keeps) }),
+                    Err(_) => {
+                        app.show_notice(format!(":rewind takes a number, not {n:?}"));
+                        Control::Continue
+                    }
+                },
+            }
+        }
         _ => {
             app.show_notice(format!("unknown command: {input}"));
             Control::Continue

@@ -26,6 +26,7 @@ pub mod scratch;
 mod strength;
 mod temporal;
 mod tier;
+mod trigger;
 mod utility;
 mod witness;
 
@@ -46,6 +47,7 @@ pub use relation::{Derivation, Family, Relation, View};
 pub use strength::{DecayRates, Importance, Strength};
 pub use temporal::{Temporal, Timestamp};
 pub use tier::{Privacy, Tier};
+pub use trigger::ScopeTrigger;
 pub use utility::{Attribution, OutcomeKind, Presentation, Utility};
 pub use witness::{Witness, WitnessKind};
 

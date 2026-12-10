@@ -98,7 +98,36 @@ pub fn all_with_packs(loaded: &Loaded, pack_files: &[PathBuf], dir: Option<&Path
             merged.insert(name.clone(), parse_lua_profile(name, held));
         }
     }
-    merged.into_values().collect()
+    let tiers = parse_tiers(loaded);
+    merged
+        .into_values()
+        .map(|mut profile| {
+            resolve_profile_tiers(&mut profile, &tiers);
+            profile
+        })
+        .collect()
+}
+
+fn parse_tiers(loaded: &Loaded) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Some(table) = loaded.config.get("tiers").and_then(Value::as_object) else {
+        return out;
+    };
+    for (tier, value) in table {
+        if let Some(model) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            out.insert(tier.trim().to_ascii_lowercase(), model.to_owned());
+        }
+    }
+    out
+}
+
+fn resolve_profile_tiers(profile: &mut Profile, tiers: &BTreeMap<String, String>) {
+    if let Some(model) = &profile.model {
+        let key = model.trim().to_ascii_lowercase();
+        if matches!(key.as_str(), "fast" | "balanced" | "deep") {
+            profile.model = tiers.get(&key).cloned();
+        }
+    }
 }
 
 fn parse_lua_profile(name: &str, held: &serde_json::Map<String, Value>) -> Profile {

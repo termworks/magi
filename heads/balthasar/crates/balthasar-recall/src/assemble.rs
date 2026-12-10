@@ -238,6 +238,11 @@ fn gather(
                     .memory
                     .is_assertable(floor, ask.now, ask.bound.is_remote())
             {
+                if let Some(trigger) = balthasar_model::ScopeTrigger::parse(&hit.memory.body.text())
+                    && !trigger.matches(&ask.turn)
+                {
+                    continue;
+                }
                 found.push((hit.score, hit.memory));
             }
         }

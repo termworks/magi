@@ -144,6 +144,11 @@ impl Trace {
                 what: format!("status {}", text.as_deref().unwrap_or("cleared")),
                 detail: String::new(),
             },
+            HarnessEvent::SteeringQueued { queued } => Row {
+                kind: Kind::Model,
+                what: format!("steering queued ({})", queued.len()),
+                detail: String::new(),
+            },
             HarnessEvent::ProfileChanged { profile, .. } => Row {
                 kind: Kind::Model,
                 what: format!("profile {}", profile.as_deref().unwrap_or("default")),

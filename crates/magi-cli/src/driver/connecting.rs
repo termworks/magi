@@ -23,7 +23,7 @@ pub(super) async fn connection_loop(
     connection_loop_with(own, target, events, commands, from_cursor, attached, false).await;
 }
 
-/// Same as [`connection_loop`], honoring `view_only` by withholding the controller key and screen.
+/// Connect to the daemon, honoring `view_only` by withholding the controller key and screen.
 pub(super) async fn connection_loop_with(
     own: std::path::PathBuf,
     mut target: watch::Receiver<std::path::PathBuf>,

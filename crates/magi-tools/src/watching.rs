@@ -50,6 +50,12 @@ pub enum Event<'a> {
         of: u32,
         delay_ms: u64,
     },
+    /// The turn loop detected repeated failures or oscillating edits.
+    Stalled {
+        reason: &'a str,
+        rounds: u32,
+        stopped: bool,
+    },
 }
 
 impl Event<'_> {
@@ -66,6 +72,7 @@ impl Event<'_> {
             Self::Session { .. } => "session.opened",
             Self::Compacted { .. } => "context.compacted",
             Self::Retried { .. } => "provider.retried",
+            Self::Stalled { .. } => "turn.stalled",
         }
     }
 
@@ -100,6 +107,13 @@ impl Event<'_> {
                 delay_ms,
             } => {
                 serde_json::json!({ "mind": mind, "attempt": attempt, "of": of, "delay_ms": delay_ms })
+            }
+            Self::Stalled {
+                reason,
+                rounds,
+                stopped,
+            } => {
+                serde_json::json!({ "reason": reason, "rounds": rounds, "stopped": stopped })
             }
         };
         if let Some(fields) = body.as_object_mut() {

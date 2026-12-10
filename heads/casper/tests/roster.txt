@@ -8,6 +8,7 @@ execute
 games
 hexe
 ls
+lsp
 oslo
 read
 screen

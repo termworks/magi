@@ -1,11 +1,17 @@
 use super::*;
 
 fn complete(guard: &mut Progress, key: Key, output: &Output) {
+    let dummy = PendingCall {
+        id: "t1".into(),
+        name: "x".into(),
+        arguments: "{}".into(),
+    };
     guard.completed(
         Some(Completion {
             key,
             evidence: outcome(output),
         }),
+        &dummy,
         output,
     );
 }
@@ -165,7 +171,7 @@ fn final_image_failure_is_counted_once_and_refusals_do_not_reset_the_guard() {
             assert!(output.is_error && output.content.starts_with("Repeated-call guard:"));
             assert!(completion.is_none());
         }
-        guard.completed(completion, &output);
+        guard.completed(completion, call, &output);
     }
     assert_eq!(ran.get(), 2);
     assert_eq!(
@@ -181,8 +187,14 @@ fn changed_source_evidence_survives_identical_presented_failures() {
     let key = fingerprint("pixels", "{}").expect("key");
     for source in ["first image", "second image"] {
         let evidence = outcome(&Output::ok(source));
+        let dummy = PendingCall {
+            id: "t1".into(),
+            name: "pixels".into(),
+            arguments: "{}".into(),
+        };
         guard.completed(
             Some(Completion { key, evidence }),
+            &dummy,
             &Output::error("Image attachments omitted"),
         );
         assert_eq!(guard.failures[&key].streak, 1);
