@@ -68,6 +68,7 @@ fn subscription_hides_unready_openrouter_models_and_price_columns_by_default() {
     assert!(shown.contains("^a +1 locked"), "{shown}");
 
     app.toggle_model_locked();
+    app.step_model_provider(false);
     let expanded = rendered_text(&app, 140);
     assert!(
         expanded.contains("openrouter/anthropic/claude-sonnet-4.5"),
@@ -85,7 +86,6 @@ fn subscription_hides_unready_openrouter_models_and_price_columns_by_default() {
         .expect("picker")
         .picker()
         .expect("list");
-    picker.next();
     assert_eq!(picker.take(), None);
     let refused = magi_tui::picker::render(picker, 140)[0].to_string();
     assert!(refused.contains("set OPENROUTER_API_KEY"), "{refused}");
@@ -125,22 +125,8 @@ fn multiple_ready_providers_open_on_active_provider_and_adapt_columns_per_tab() 
         !sub_view.contains("In$/M") && !sub_view.contains("ORwk"),
         "{sub_view}"
     );
-    assert!(sub_view.contains("←→ provider"), "{sub_view}");
-
-    app.step_model_provider(true);
-    let all_view = rendered_text(&app, 140);
-    assert!(
-        all_view.contains("qwen-token-plan/qwen3-coder"),
-        "{all_view}"
-    );
-    assert!(
-        all_view.contains("openrouter/anthropic/claude-sonnet-4.5"),
-        "{all_view}"
-    );
-    assert!(
-        all_view.contains("In$/M") && all_view.contains("ORwk"),
-        "{all_view}"
-    );
+    assert!(sub_view.contains("tab/←→ provider"), "{sub_view}");
+    assert!(!sub_view.contains(" all "), "{sub_view}");
 
     app.step_model_provider(true);
     let or_view = rendered_text(&app, 140);
@@ -155,6 +141,17 @@ fn multiple_ready_providers_open_on_active_provider_and_adapt_columns_per_tab() 
     assert!(
         or_view.contains("$3") && or_view.contains("#1"),
         "{or_view}"
+    );
+
+    app.step_model_provider(true);
+    let back_to_sub = rendered_text(&app, 140);
+    assert!(
+        back_to_sub.contains("qwen-token-plan/qwen3-coder"),
+        "{back_to_sub}"
+    );
+    assert!(
+        !back_to_sub.contains("openrouter/anthropic"),
+        "{back_to_sub}"
     );
 }
 

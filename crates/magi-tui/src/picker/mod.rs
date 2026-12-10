@@ -183,6 +183,31 @@ impl Picker {
         popped
     }
 
+    /// Deletes the trailing word from the filter query.
+    pub fn pop_word(&mut self) -> bool {
+        self.notice = None;
+        let before = self.query.len();
+        let trimmed = self.query.trim_end_matches(char::is_whitespace);
+        let cut = trimmed
+            .rfind(|c: char| c.is_whitespace() || c == '/' || c == '-' || c == '_')
+            .map_or(0, |at| if at + 1 == trimmed.len() { at } else { at + 1 });
+        self.query.truncate(cut);
+        let changed = self.query.len() != before;
+        if changed {
+            self.refilter();
+        }
+        changed
+    }
+
+    /// Clears the filter query.
+    pub fn clear_query(&mut self) {
+        self.notice = None;
+        if !self.query.is_empty() {
+            self.query.clear();
+            self.refilter();
+        }
+    }
+
     /// Rebuild the offered rows from the query.
     fn refilter(&mut self) {
         if self.query.is_empty() {
@@ -211,6 +236,34 @@ impl Picker {
         if !self.choices.is_empty() {
             self.selected = (self.selected + 1) % self.choices.len();
         }
+    }
+
+    /// Move the highlight up by one visible page, clamped at the top.
+    pub fn page_up(&mut self) {
+        self.notice = None;
+        let step = usize::from(crate::metric::menu_rows()).max(1);
+        self.selected = self.selected.saturating_sub(step);
+    }
+
+    /// Move the highlight down by one visible page, clamped at the bottom.
+    pub fn page_down(&mut self) {
+        self.notice = None;
+        if let Some(last) = self.choices.len().checked_sub(1) {
+            let step = usize::from(crate::metric::menu_rows()).max(1);
+            self.selected = (self.selected + step).min(last);
+        }
+    }
+
+    /// Jump to the first item.
+    pub fn first(&mut self) {
+        self.notice = None;
+        self.selected = 0;
+    }
+
+    /// Jump to the last item.
+    pub fn last(&mut self) {
+        self.notice = None;
+        self.selected = self.choices.len().saturating_sub(1);
     }
 
     /// Move the highlight up, wrapping.

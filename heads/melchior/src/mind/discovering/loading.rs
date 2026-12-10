@@ -47,7 +47,7 @@ pub(super) fn discover(providers: &mut [Provider], refresh: bool) -> Vec<String>
                 .into_iter()
                 .map(|model| joined(model, provider))
                 .collect();
-            if fresh && !refresh {
+            if fresh && !refresh && strategy != Strategy::Ollama {
                 continue;
             }
         }
@@ -193,13 +193,10 @@ async fn fetch(client: &crate::mind::provider::Http, job: &Job) -> Option<Vec<Mo
     let response = request.send().await.ok()?.error_for_status().ok()?;
     let body = bounded(response).await?;
     let entries = body.get("data")?.as_array()?;
-    if entries.len() > MODELS {
+    if entries.len() > MODELS || !super::raw_identities(entries) {
         return None;
     }
     let models = ranked(&body, job.popularity);
-    if models.len() != entries.len() {
-        return None;
-    }
     if !super::identities(&models) {
         return None;
     }

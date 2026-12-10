@@ -65,16 +65,32 @@ pub(crate) fn on_the_screen(
     let page = app.pane_rect.map_or(0, magi_tui::pane::Pane::page_of);
 
     match mouse.kind {
-        // An open float takes the wheel wherever the pointer is: the keyboard already treats it as
-        // modal, and a positional rule would have the wheel doing two things a few cells apart.
-        MouseEventKind::ScrollUp => match app.pane.as_mut() {
-            Some(open) => open.up(3),
-            None => app.scrollback.scroll_up(3),
-        },
-        MouseEventKind::ScrollDown => match app.pane.as_mut() {
-            Some(open) => open.down(3, page),
-            None => app.scrollback.scroll_down(3, view),
-        },
+        MouseEventKind::ScrollUp => {
+            if let Some(open) = app.pane.as_mut() {
+                open.up(3);
+            } else if let Some(open) = app
+                .overlay
+                .as_mut()
+                .and_then(magi_tui::overlay::Overlay::picker)
+            {
+                open.previous();
+            } else {
+                app.scrollback.scroll_up(3);
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            if let Some(open) = app.pane.as_mut() {
+                open.down(3, page);
+            } else if let Some(open) = app
+                .overlay
+                .as_mut()
+                .and_then(magi_tui::overlay::Overlay::picker)
+            {
+                open.next();
+            } else {
+                app.scrollback.scroll_down(3, view);
+            }
+        }
         // Every cell the pointer crosses arrives here; each `hover_at` says which change anything,
         // and only a change is worth a redraw — the pointer reports a message per cell it crosses.
         MouseEventKind::Moved => {

@@ -33,25 +33,42 @@ fn display_names_follow_highlights_and_filters_without_replacing_values() {
 }
 
 #[test]
-fn model_names_longer_than_the_old_cap_remain_complete_in_narrow_tables() {
-    let name = "openrouter/provider/this-is-a-long-model-name-with-a-variant";
-    assert!(name.len() > 48);
-    let mut picker = Picker::new(
+fn table_columns_stay_static_regardless_of_model_name_length() {
+    let mut short = Picker::new(
         "Model",
         vec![Choice {
-            value: name.into(),
-            detail: "128k\t$0.3\t$1.2\t#7\ttext,image→text\tlow,medium,high".into(),
+            value: "a/b".into(),
+            detail: "128k\t$0.3\t$1.2\t#7\ttext→text\tlow".into(),
             ready: true,
         }],
         None,
     );
-    picker.table(&[
+    let mut long = Picker::new(
+        "Model",
+        vec![Choice {
+            value: "openrouter/provider/this-is-a-very-long-model-name-with-a-variant".into(),
+            detail: "128k\t$0.3\t$1.2\t#7\ttext→text\tlow".into(),
+            ready: true,
+        }],
+        None,
+    );
+    let headers = [
         "Model", "Ctx", "In$/M", "Out$/M", "ORwk", "Modality", "Thinking",
-    ]);
-    for width in [76, 180] {
-        let shown = text(&render(&picker, width));
-        assert_eq!(shown.len(), 3);
-        assert!(shown[2].contains(name), "{}", shown[2]);
+    ];
+    short.table(&headers);
+    long.table(&headers);
+    let col = |line: &str, needle: &str| line.find(needle).map(|i| line[..i].chars().count());
+    for width in [76, 120, 180] {
+        let s = text(&render(&short, width));
+        let l = text(&render(&long, width));
+        assert_eq!(s[1], l[1], "headers shifted at width {width}");
+        assert_eq!(
+            col(&s[2], "128k"),
+            col(&l[2], "128k"),
+            "Ctx column shifted at width {width}:\n{}\n{}",
+            s[2],
+            l[2]
+        );
     }
 }
 
@@ -105,9 +122,14 @@ fn a_table_has_one_row_per_model_and_aligned_columns_at_every_width() {
         }
     }
     let narrow = text(&render(&picker, 76));
-    for (row, choice) in narrow[2..].iter().zip(&picker.choices[picker.window()]) {
-        assert!(row.contains(&choice.value), "{row}");
-        assert!(row.contains("128k"), "{row}");
+    let narrow_header = &narrow[1];
+    let col = |line: &str, needle: &str| line.find(needle).map(|i| line[..i].chars().count());
+    for row in &narrow[2..] {
+        assert_eq!(
+            col(narrow_header, "Ctx"),
+            col(row, "128k"),
+            "{narrow_header}\n{row}"
+        );
     }
     picker.push('2');
     assert!(picker.current().expect("current").value.contains('2'));
@@ -357,7 +379,7 @@ mod filter_tests {
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
         assert!(shown[0].contains("nothing matches"), "{shown:?}");
-        assert!(shown[0].contains("zzzz"), "{shown:?}");
+        assert_eq!(picker.query(), "zzzz");
     }
 
     #[test]
@@ -371,14 +393,16 @@ mod filter_tests {
     }
 
     #[test]
-    fn the_heading_shows_what_was_typed() {
+    fn the_heading_keeps_count_while_query_narrows_choices() {
         let mut picker = Picker::new("Model", many(), None);
         picker.push('l');
         let shown: Vec<String> = render(&picker, 60)
             .iter()
             .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
             .collect();
-        assert!(shown[0].contains("▸ l"), "{:?}", shown[0]);
+        assert_eq!(picker.query(), "l");
+        assert!(shown[0].contains("1 of"), "{:?}", shown[0]);
+        assert!(!shown[0].contains("▸ l"), "{:?}", shown[0]);
     }
 }
 

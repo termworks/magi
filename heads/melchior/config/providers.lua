@@ -348,7 +348,7 @@ local function ollama_at()
   local said = os.getenv("OLLAMA_HOST")
   if not said or said == "" then return "http://localhost:11434/v1" end
   local url = said:match("^https?://") and said or ("http://" .. said)
-  return (url:gsub("/+$", "")) .. "/v1"
+  return (url:gsub("/+$", ""):gsub("/v1$", "")) .. "/v1"
 end
 
 for _, plan in ipairs({

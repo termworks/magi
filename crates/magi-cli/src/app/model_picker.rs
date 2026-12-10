@@ -47,20 +47,19 @@ impl App {
         if providers.len() <= 1 {
             return;
         }
-        let mut tabs = Vec::with_capacity(providers.len() + 1);
-        tabs.push(None);
-        tabs.extend(providers.into_iter().map(Some));
-        let current = tabs
-            .iter()
-            .position(|tab| *tab == self.model_picker.provider)
+        let current = self
+            .model_picker
+            .provider
+            .as_deref()
+            .and_then(|wanted| providers.iter().position(|provider| provider == wanted))
             .unwrap_or(0);
         let next = if forward {
-            (current + 1) % tabs.len()
+            (current + 1) % providers.len()
         } else {
-            (current + tabs.len() - 1) % tabs.len()
+            (current + providers.len() - 1) % providers.len()
         };
-        if let Some(target) = tabs.get(next) {
-            self.model_picker.provider.clone_from(target);
+        if let Some(target) = providers.get(next) {
+            self.model_picker.provider = Some(target.clone());
         }
         self.rebuild_model_picker(true);
     }
@@ -79,23 +78,22 @@ impl App {
     }
 
     fn initial_model_provider(&self) -> Option<String> {
-        let ready_providers: BTreeSet<&str> = self
-            .choices
-            .iter()
-            .filter(|choice| choice.requirement.is_empty())
-            .map(crate::models::provider_name)
-            .filter(|provider| !provider.is_empty())
-            .collect();
-        if ready_providers.len() <= 1 {
+        let providers = self.visible_model_providers();
+        if providers.is_empty() {
             return None;
         }
-        let active = self.model.as_ref()?.name.as_str();
-        let choice = self
-            .choices
-            .iter()
-            .find(|choice| choice.name == active && choice.requirement.is_empty())?;
-        let provider = crate::models::provider_name(choice);
-        (!provider.is_empty()).then(|| provider.to_owned())
+        if let Some(active) = self.model.as_ref().map(|m| m.name.as_str())
+            && let Some(choice) = self
+                .choices
+                .iter()
+                .find(|choice| choice.name == active && choice.requirement.is_empty())
+        {
+            let provider = crate::models::provider_name(choice);
+            if providers.iter().any(|p| p == provider) {
+                return Some(provider.to_owned());
+            }
+        }
+        providers.into_iter().next()
     }
 
     fn visible_model_providers(&self) -> Vec<String> {
@@ -147,9 +145,14 @@ impl App {
             .provider
             .as_deref()
             .filter(|wanted| providers.iter().any(|provider| provider == wanted))
-            .map(ToOwned::to_owned);
-        if active_provider.is_none() && !self.model_picker.refreshing {
-            self.model_picker.provider = None;
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                (!self.model_picker.refreshing || self.model_picker.provider.is_none())
+                    .then(|| providers.first().cloned())
+                    .flatten()
+            });
+        if !self.model_picker.refreshing {
+            self.model_picker.provider.clone_from(&active_provider);
         }
         let scoped: Vec<&magi_proto::ModelChoice> = match active_provider.as_deref() {
             Some(provider) => pool
@@ -178,12 +181,6 @@ impl App {
         };
         let mut picker = magi_tui::picker::Picker::new(title, choices, current.as_deref());
         picker.table(&headers);
-        picker.captions(scoped.iter().filter_map(|choice| {
-            choice
-                .display_name
-                .as_ref()
-                .map(|name| (choice.name.clone(), name.clone()))
-        }));
         picker.reasons(
             scoped
                 .iter()
@@ -193,15 +190,12 @@ impl App {
 
         let mut hints = Vec::new();
         if providers.len() > 1 {
-            let mut tabs = Vec::with_capacity(providers.len() + 1);
-            tabs.push("all".to_owned());
-            tabs.extend(providers.iter().cloned());
             let active_tab = active_provider
                 .as_deref()
                 .and_then(|wanted| providers.iter().position(|provider| provider == wanted))
-                .map_or(0, |index| index + 1);
-            picker.tabs(tabs, active_tab);
-            hints.push("←→ provider".to_owned());
+                .unwrap_or(0);
+            picker.tabs(providers.clone(), active_tab);
+            hints.push("tab/←→ provider".to_owned());
         }
         if has_ready && locked_count > 0 {
             if self.model_picker.show_locked {

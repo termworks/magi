@@ -8,31 +8,40 @@ use crate::mind::provider::model::{Modality, Model};
 const NONE: &str = "none";
 
 pub(super) async fn details(
-    mut models: Vec<Model>,
+    models: Vec<Model>,
     root: &str,
     client: &crate::mind::provider::Http,
     headers: &reqwest::header::HeaderMap,
     until: tokio::time::Instant,
 ) -> Vec<Model> {
-    for model in &mut models {
+    let mut out = Vec::with_capacity(models.len());
+    let mut iter = models.into_iter();
+    for model in iter.by_ref() {
         if tokio::time::Instant::now() >= until {
+            out.push(model);
             break;
         }
         match tokio::time::timeout_at(until, detailed(model.clone(), root, client, headers)).await {
-            Ok(found) => *model = found,
-            Err(_) => break,
+            Ok(Some(found)) => out.push(found),
+            Ok(None) => {}
+            Err(_) => {
+                out.push(model);
+                break;
+            }
         }
     }
-    models
+    out.extend(iter);
+    out
 }
 
-/// `model` with what `/api/show` says of it, or as it was when that cannot be asked.
+/// `model` with what `/api/show` says of it, `None` for embedding-only models, or as it was when
+/// `/api/show` cannot be asked.
 pub(super) async fn detailed(
     model: Model,
     root: &str,
     client: &crate::mind::provider::Http,
     headers: &reqwest::header::HeaderMap,
-) -> Model {
+) -> Option<Model> {
     let shown = async {
         let mut request = client.post(format!("{root}/api/show"));
         for (name, value) in headers {
@@ -49,9 +58,21 @@ pub(super) async fn detailed(
     }
     .await;
     match shown {
-        Some(shown) => apply(model, &shown),
-        None => model,
+        Some(shown) if is_embedding_only(&shown) => None,
+        Some(shown) => Some(apply(model, &shown)),
+        None => Some(model),
     }
+}
+
+fn is_embedding_only(shown: &serde_json::Value) -> bool {
+    let Some(list) = shown
+        .get("capabilities")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return false;
+    };
+    let has = |what: &str| list.iter().any(|it| it.as_str() == Some(what));
+    has("embedding") && !has("completion")
 }
 
 /// Where `/api/show` lives, from the OpenAI base it sits beside.

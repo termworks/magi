@@ -138,3 +138,33 @@ fn cached_catalogs_reject_duplicate_empty_and_control_character_identities() {
         assert!(cached_models(&serde_json::json!([row.clone()]).to_string()).is_none());
     }
 }
+
+#[test]
+fn non_chat_and_batch_models_are_filtered_from_discovery_and_cache() {
+    let body = serde_json::json!({
+        "data": [
+            {"id": "z-ai/glm-5.3-flash"},
+            {"id": "z-ai/glm-5.3-flash:batch"},
+            {"id": "black-forest-labs/flux", "architecture": {"input_modalities": ["text"], "output_modalities": ["image"]}},
+            {"id": "openai/text-embedding-3-large", "architecture": {"modality": "text->embeddings"}},
+            {"id": "openai/whisper-1", "architecture": {"input_modalities": ["audio"], "output_modalities": ["text"]}},
+            {"id": "batch-only-endpoint", "supported_endpoints": ["batch"]},
+            {"id": "anthropic/claude-sonnet-4.5", "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]}}
+        ]
+    });
+    let parsed = super::super::parse(&body);
+    let ids: Vec<&str> = parsed.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["z-ai/glm-5.3-flash", "anthropic/claude-sonnet-4.5"]
+    );
+
+    let cached = serde_json::json!([
+        {"id": "z-ai/glm-5.3-flash", "name": "GLM", "context_window": 128000, "max_tokens": 8000},
+        {"id": "z-ai/glm-5.3-flash:batch", "name": "GLM Batch", "context_window": 128000, "max_tokens": 8000},
+        {"id": "img-only", "name": "Img", "context_window": 128000, "max_tokens": 8000, "capabilities": {"input": ["text"], "output": ["image"]}}
+    ]);
+    let reloaded = cached_models(&cached.to_string()).expect("filtered cache");
+    assert_eq!(reloaded.len(), 1);
+    assert_eq!(reloaded[0].id, "z-ai/glm-5.3-flash");
+}

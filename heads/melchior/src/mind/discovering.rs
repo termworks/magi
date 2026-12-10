@@ -76,7 +76,104 @@ fn cached_models(raw: &str) -> Option<Vec<Model>> {
         .into_iter()
         .map(|value| serde_json::from_value(value).ok())
         .collect::<Option<_>>()?;
-    identities(&models).then_some(models)
+    if !identities(&models) {
+        return None;
+    }
+    Some(models.into_iter().filter(model_chat_usable).collect())
+}
+
+fn model_chat_usable(model: &Model) -> bool {
+    if is_non_chat_id(&model.id) {
+        return false;
+    }
+    let Some(caps) = &model.capabilities else {
+        return true;
+    };
+    let has_text =
+        |items: &[String]| items.is_empty() || items.iter().any(|m| m.eq_ignore_ascii_case("text"));
+    has_text(&caps.input) && has_text(&caps.output)
+}
+
+fn is_non_chat_id(id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
+    lower.ends_with(":batch")
+}
+
+/// Returns true when a `/models` entry can be invoked on a chat/completions endpoint.
+pub(super) fn chat_usable(entry: &serde_json::Value) -> bool {
+    let Some(id) = entry.get("id").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    if is_non_chat_id(id) {
+        return false;
+    }
+    for key in ["object", "type"] {
+        if let Some(kind) = entry.get(key).and_then(serde_json::Value::as_str)
+            && matches!(
+                kind.to_ascii_lowercase().as_str(),
+                "embedding" | "embeddings" | "moderation" | "batch"
+            )
+        {
+            return false;
+        }
+    }
+    let array_has_text = |value: Option<&serde_json::Value>| -> bool {
+        let Some(items) = value.and_then(serde_json::Value::as_array) else {
+            return true;
+        };
+        let strings: Vec<&str> = items.iter().filter_map(serde_json::Value::as_str).collect();
+        strings.is_empty() || strings.iter().any(|m| m.eq_ignore_ascii_case("text"))
+    };
+    if !array_has_text(entry.pointer("/architecture/output_modalities"))
+        || !array_has_text(entry.pointer("/architecture/input_modalities"))
+    {
+        return false;
+    }
+    if let Some(modality) = entry
+        .pointer("/architecture/modality")
+        .and_then(serde_json::Value::as_str)
+        && let Some((input, output)) = modality.split_once("->")
+    {
+        let input_ok = input.to_ascii_lowercase().contains("text");
+        let output_ok = output.to_ascii_lowercase().contains("text");
+        if !input_ok || !output_ok {
+            return false;
+        }
+    }
+    if let Some(endpoints) = entry
+        .get("supported_endpoints")
+        .and_then(serde_json::Value::as_array)
+    {
+        let names: Vec<&str> = endpoints
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        if !names.is_empty()
+            && !names.iter().any(|ep| {
+                let lower = ep.to_ascii_lowercase();
+                lower.contains("chat")
+                    || lower.contains("completions")
+                    || lower.contains("responses")
+                    || lower.contains("messages")
+            })
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Validates that every raw `/models` entry has a non-empty, control-free, unique string `id`.
+pub(super) fn raw_identities(entries: &[serde_json::Value]) -> bool {
+    let mut ids = std::collections::BTreeSet::new();
+    entries.iter().all(|entry| {
+        entry
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| {
+                !id.trim().is_empty() && !id.chars().any(char::is_control) && ids.insert(id)
+            })
+    })
 }
 
 fn identities(models: &[Model]) -> bool {
@@ -121,6 +218,9 @@ fn ranked(body: &serde_json::Value, popularity: bool) -> Vec<Model> {
 
 /// One entry of a `/models` answer.
 fn one(entry: &serde_json::Value) -> Option<Model> {
+    if !chat_usable(entry) {
+        return None;
+    }
     let id = entry.get("id")?.as_str()?.to_owned();
     let name = entry
         .get("name")

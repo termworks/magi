@@ -165,10 +165,15 @@ impl Tease {
         self.remember(opener.to_owned());
     }
 
-    /// Play whatever is due, and say whether anything changed. Called every frame; when the script
-    /// runs out it waits `magi.ui.tease_after_ms` and writes a new one from `lines`.
+    /// Play whatever is due, and say whether anything changed.
     pub fn advance(&mut self, lines: &[String]) -> bool {
-        let after = Duration::from_millis(crate::metric::tease_after_ms());
+        self.advance_after(
+            lines,
+            Duration::from_millis(crate::metric::tease_after_ms()),
+        )
+    }
+
+    pub(super) fn advance_after(&mut self, lines: &[String], after: Duration) -> bool {
         if after.is_zero() {
             return false;
         }

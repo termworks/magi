@@ -23,79 +23,13 @@ pub(super) struct Table<'a> {
 impl<'a> Table<'a> {
     pub(super) fn new(picker: &'a Picker, width: u16) -> Self {
         let columns = picker.columns();
-        let mut widths: Vec<usize> = columns
-            .iter()
-            .map(|column| column.chars().count())
-            .collect();
-        for choice in &picker.all {
-            for (index, cell) in std::iter::once(choice.value.as_str())
-                .chain(choice.detail.split('\t'))
-                .enumerate()
-            {
-                if index == 0 {
-                    continue;
-                }
-                if let Some(width) = widths.get_mut(index) {
-                    *width = (*width).max(cell.chars().count().min(48));
-                }
-            }
-        }
-        if let Some(name_width) = widths.first_mut() {
-            *name_width = picker
-                .choices
-                .get(picker.window())
-                .unwrap_or_default()
-                .iter()
-                .map(|choice| choice.value.chars().count())
-                .max()
-                .unwrap_or(0)
-                .max(columns.first().map_or(0, |column| column.chars().count()));
-        }
-        let minimum: Vec<usize> = columns
-            .iter()
-            .enumerate()
-            .map(|(index, column)| {
-                column.chars().count().max(if index == 0 {
-                    16
-                } else if column == "Thinking" {
-                    14
-                } else if column == "Modality" {
-                    12
-                } else if column == "Ctx" {
-                    4
-                } else {
-                    0
-                })
-            })
-            .collect();
         let marker = crate::glyph::marker()
             .chars()
             .count()
             .max(crate::glyph::no_marker().chars().count());
         let gaps = columns.len().saturating_sub(1) + usize::from(columns.len() > 1);
         let available = usize::from(width).saturating_sub(marker + gaps);
-        while widths.iter().sum::<usize>() > available {
-            let index = widths
-                .iter()
-                .enumerate()
-                .skip(1)
-                .filter(|(index, size)| **size > minimum.get(*index).copied().unwrap_or(0))
-                .max_by_key(|(_, size)| **size)
-                .map(|(index, _)| index)
-                .or_else(|| {
-                    widths
-                        .iter()
-                        .enumerate()
-                        .skip(1)
-                        .filter(|(_, size)| **size > 0)
-                        .max_by_key(|(_, size)| **size)
-                        .map(|(index, _)| index)
-                });
-            let Some(narrowed) = index.and_then(|index| widths.get_mut(index)) else {
-                break;
-            };
-            *narrowed -= 1;
-        }
+        let widths = static_widths(columns, available);
         Self {
             columns,
             widths,
@@ -123,7 +57,7 @@ impl<'a> Table<'a> {
             .map(|(index, width)| {
                 let value = cells.get(index).copied().unwrap_or("");
                 let value = if index == 0 {
-                    value.to_owned()
+                    clip(value, *width)
                 } else {
                     let column = self.columns.get(index).map_or("", String::as_str);
                     clip(&compact(column, value, *width), *width)
@@ -147,11 +81,47 @@ impl<'a> Table<'a> {
                 detail: &detail,
                 selected,
                 ready,
-                value_width: self.widths.first().copied().unwrap_or(0).saturating_sub(1),
+                value_width: self.widths.first().copied().unwrap_or(0),
             },
             query,
             self.width,
         )
+    }
+}
+
+/// Allocates static column widths purely from percentage weights of `available`.
+fn static_widths(columns: &[String], available: usize) -> Vec<usize> {
+    if columns.is_empty() {
+        return Vec::new();
+    }
+    let weights: Vec<usize> = columns
+        .iter()
+        .enumerate()
+        .map(|(index, name)| column_weight(index, name))
+        .collect();
+    let total: usize = weights.iter().sum::<usize>().max(1);
+    let mut widths: Vec<usize> = weights
+        .iter()
+        .map(|weight| available.saturating_mul(*weight) / total)
+        .collect();
+    let used: usize = widths.iter().sum();
+    if let Some(first) = widths.first_mut() {
+        *first += available.saturating_sub(used);
+    }
+    widths
+}
+
+fn column_weight(index: usize, name: &str) -> usize {
+    if index == 0 {
+        return 40;
+    }
+    match name {
+        "Ctx" => 7,
+        "In$/M" | "Out$/M" => 8,
+        "ORwk" => 6,
+        "Modality" => 16,
+        "Thinking" => 15,
+        _ => 12,
     }
 }
 

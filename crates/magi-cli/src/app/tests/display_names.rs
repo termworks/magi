@@ -25,7 +25,7 @@ fn captions_render_and_refresh_without_changing_selected_routes() {
         .iter()
         .map(|cell| cell.symbol())
         .collect();
-    assert!(screen.contains("training-enabled: Muse Spark 1.3 Contributor"));
+    assert!(!screen.contains("training-enabled: Muse Spark 1.3 Contributor"));
     assert_eq!(
         overlay
             .list()
@@ -35,19 +35,6 @@ fn captions_render_and_refresh_without_changing_selected_routes() {
             .value,
         "meta/muse-spark-1.3-contributor"
     );
-    let picker = app
-        .overlay
-        .as_mut()
-        .expect("picker")
-        .picker()
-        .expect("list");
-    picker.next();
-    assert!(
-        !magi_tui::picker::render(picker, 80)
-            .iter()
-            .any(|line| line.to_string().contains("training-enabled"))
-    );
-    picker.previous();
     let mut choices = app.choices.clone();
     choices[0].display_name = Some("updated label".into());
     app.apply(HarnessEvent::ModelsRefreshed {
@@ -55,7 +42,7 @@ fn captions_render_and_refresh_without_changing_selected_routes() {
         warning: None,
     });
     assert!(
-        app.overlay
+        !app.overlay
             .as_ref()
             .expect("picker")
             .render(80)

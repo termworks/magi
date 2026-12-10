@@ -24,7 +24,7 @@ pub fn render_in(picker: &Picker, width: u16, max_rows: Option<usize>) -> Vec<Li
         let empty_note = if picker.query().is_empty() {
             format!("  none available{hint}")
         } else {
-            format!("  nothing matches \u{201c}{}\u{201d}{hint}", picker.query())
+            format!("  nothing matches{hint}")
         };
         let mut out = vec![crate::menu::heading(&picker.title, &empty_note, width)];
         if picker.has_tabs() {
@@ -51,19 +51,11 @@ pub fn render_in(picker: &Picker, width: u16, max_rows: Option<usize>) -> Vec<Li
     }
     let note = if let Some(said) = &picker.notice {
         format!("  {said}")
-    } else if picker.query().is_empty() {
+    } else {
         format!(
             "  {} of {}{scroll}{hint}",
             picker.selected + 1,
             picker.choices.len()
-        )
-    } else {
-        // Shown in the heading rather than the prompt: this is not an edit of the prompt.
-        format!(
-            "  {} of {}  ▸ {}{scroll}{hint}",
-            picker.selected + 1,
-            picker.choices.len(),
-            picker.query()
         )
     };
 

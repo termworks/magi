@@ -225,41 +225,49 @@ mod ghost_life_tests {
     }
 
     #[test]
+    fn disabled_by_default_does_not_start_ghost_edits() {
+        let mut tease = Tease::new("this is a temporary fix that will outlive us all");
+        tease.since = Instant::now() - Duration::from_secs(60 * 60);
+        assert!(!tease.advance(&pool()));
+        assert_eq!(tease.caret(), None);
+    }
+
+    #[test]
     fn it_arrives_with_the_first_performance_and_not_before() {
+        let wait = Duration::from_secs(30);
         let mut tease = Tease::new("this is a temporary fix that will outlive us all");
         assert_eq!(tease.caret(), None, "nothing before the wait is up");
 
-        // The wait, without waiting it: this is the state the clock would have left behind.
         tease.since = Instant::now() - Duration::from_secs(60 * 60);
-        assert!(tease.advance(&pool()), "the wait was up");
+        assert!(tease.advance_after(&pool(), wait), "the wait was up");
         assert!(tease.caret().is_some(), "and now there is a ghost");
     }
 
     #[test]
     fn a_key_takes_it_away_and_the_next_wait_brings_it_back() {
-        // The cycle, end to end. Only the real cursor is left in between, which is the whole
-        // point of it going.
+        let wait = Duration::from_secs(30);
         let mut tease = Tease::new("this is a temporary fix that will outlive us all");
         tease.since = Instant::now() - Duration::from_secs(60 * 60);
-        tease.advance(&pool());
+        tease.advance_after(&pool(), wait);
         assert!(tease.caret().is_some(), "the premise");
 
         tease.interrupt();
         assert_eq!(tease.caret(), None, "a key left only the real cursor");
 
         tease.since = Instant::now() - Duration::from_secs(60 * 60);
-        tease.advance(&pool());
+        tease.advance_after(&pool(), wait);
         assert!(tease.caret().is_some(), "and it comes back on its own");
     }
 
     #[test]
     fn it_does_not_come_back_while_the_wait_is_still_running() {
+        let wait = Duration::from_secs(30);
         let mut tease = Tease::new("this is a temporary fix that will outlive us all");
         tease.since = Instant::now() - Duration::from_secs(60 * 60);
-        tease.advance(&pool());
+        tease.advance_after(&pool(), wait);
         tease.interrupt();
         for _ in 0..16 {
-            tease.advance(&pool());
+            tease.advance_after(&pool(), wait);
         }
         assert_eq!(
             tease.caret(),

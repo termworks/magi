@@ -112,3 +112,13 @@ fn the_root_is_found_beside_the_openai_base() {
     assert_eq!(root("http://10.0.0.1:11434/v1/"), "http://10.0.0.1:11434");
     assert_eq!(root("http://10.0.0.1:11434"), "http://10.0.0.1:11434");
 }
+
+#[test]
+fn embedding_only_models_are_excluded() {
+    assert!(is_embedding_only(&shown(&["embedding"], 8_192)));
+    assert!(!is_embedding_only(&shown(
+        &["completion", "embedding"],
+        8_192
+    )));
+    assert!(!is_embedding_only(&shown(&["thinking", "vision"], 8_192)));
+}

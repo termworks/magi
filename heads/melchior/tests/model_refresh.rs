@@ -250,7 +250,7 @@ melchior.provider("openrouter", {{ name = "Fixture", api = "openai-completions",
         json!({"data":[
             {"id":"free","pricing":{"prompt":"0","completion":"0"}},
             {"id":"popular","pricing":{"prompt":"0.000002","completion":"0.000004"},
-             "architecture":{"input_modalities":["text","audio"],"output_modalities":["audio"]},
+             "architecture":{"input_modalities":["text","audio"],"output_modalities":["text","audio"]},
              "supported_parameters":["reasoning"],"reasoning":{"supported_efforts":["medium"]}}
         ]}),
     );
@@ -258,7 +258,7 @@ melchior.provider("openrouter", {{ name = "Fixture", api = "openai-completions",
     assert_eq!(
         find(&updated, "openrouter/popular")["capabilities"],
         json!({
-            "session_identity":true,"input":["text","audio"], "output":["audio"], "thinking":["medium"],
+            "session_identity":true,"input":["text","audio"], "output":["text","audio"], "thinking":["medium"],
             "thinking_levels":["off","medium"]
         })
     );
