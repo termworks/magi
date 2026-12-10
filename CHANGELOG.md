@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.3] - 2026-12-10
+
+### <!-- 4 -->⚡ Performance
+
+- Improve rendering and input snappiness
+
 ## [0.9.2] - 2026-12-09
 
 ### <!-- 7 -->⚙️ Miscellaneous Tasks
